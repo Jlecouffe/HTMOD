@@ -1,7 +1,9 @@
-# sorties de compilation (build.ps1)
+# sorties de compilation (pc\build.ps1)
 out/
 dist/
 *.class
-# appli Android (android\build.ps1) : sorties et cle de signature (a garder hors du depot)
-android/build/
-android/keystore/
+# appli Android (APK\build.ps1) : sorties et cle de signature (a garder hors du depot)
+APK/build/
+APK/keystore/
+# version free de l'APK : cles d'activation privees (jamais dans le depot public)
+free/
