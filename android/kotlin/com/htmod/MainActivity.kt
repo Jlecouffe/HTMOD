@@ -270,8 +270,33 @@ class MainActivity : Activity() {
         try { startActivityForResult(Intent.createChooser(i, tr("Choisir un fichier")), REQ_FILE) } catch (e: Exception) { k.alert(e.toString()) }
     }
 
+    private var saveCallback: ((java.io.OutputStream) -> Unit)? = null
+
+    /** Enregistrement d'un fichier la ou l'utilisateur le choisit (Telechargements, Drive...) : write ecrit le contenu. */
+    fun saveFile(name: String, mime: String, write: (java.io.OutputStream) -> Unit) {
+        saveCallback = write
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime)
+            .putExtra(Intent.EXTRA_TITLE, name)
+        try { startActivityForResult(i, REQ_SAVE) } catch (e: Exception) { k.alert(e.toString()) }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        if (req == REQ_SAVE) {
+            val cb = saveCallback
+            saveCallback = null
+            val uri = data?.data
+            if (res != RESULT_OK || uri == null || cb == null) return
+            Thread({
+                try {
+                    contentResolver.openOutputStream(uri)!!.use { cb(it) }
+                    runOnUiThread { k.toast(tr("Fichier enregistré")) }
+                } catch (e: Exception) {
+                    runOnUiThread { k.alert(tr("Enregistrement impossible : ") + e.message) }
+                }
+            }, "htmod-export").start()
+            return
+        }
         if (req == REQ_FILE) {
             val cb = fileCallback
             fileCallback = null
@@ -302,6 +327,7 @@ class MainActivity : Activity() {
         private const val REQ_PERMS = 1
         private const val REQ_MIC = 2
         private const val REQ_FILE = 3
+        private const val REQ_SAVE = 4
         @Volatile private var ref = WeakReference<MainActivity>(null)
 
         fun current(): MainActivity? = ref.get()

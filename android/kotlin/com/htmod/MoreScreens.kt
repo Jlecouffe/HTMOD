@@ -174,6 +174,7 @@ class SettingsScreen(act: MainActivity) : Screen(act) {
             addView(k.label(tr("Dossier des résultats")), lp().apply { bottomMargin = k.dp(6) })
             addView(folder)
             addView(k.note(tr("CSV des décodages, aprs.txt, WAV, images SSTV, tuiles de carte. Accessible en branchant le téléphone à un PC (Android/data/com.htmod.android/files/HTMod).")))
+            addView(k.key(tr("EXPORTER LES WAV ET LE CSV (ZIP)"), small = true) { exportWav() }, lp().apply { topMargin = k.dp(10) })
             addView(k.key(tr("EFFACER LA CARTE ET LES TABLEAUX"), small = true) {
                 k.confirm("HTMod", tr("Effacer la carte et les tableaux APRS et décodages ?"), tr("EFFACER")) { engine?.clearAll() }
             }, lp().apply { topMargin = k.dp(10) })
@@ -189,6 +190,29 @@ class SettingsScreen(act: MainActivity) : Screen(act) {
             addView(k.text("HTMod " + Engine.VERSION + " Android", 12f, Col.MUTED, mono = true), lp().apply { topMargin = k.dp(10) })
         })
     })
+
+    /** Zip des WAV enregistres et du CSV des decodages, enregistre ou l'utilisateur veut : Android/data est
+     *  inaccessible depuis l'appli Fichiers sur Android 11 et plus. */
+    private fun exportWav() {
+        val e = engine ?: return
+        val files = ArrayList<Pair<String, File>>()
+        File(e.outDir, "wav").listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.forEach { files.add(Pair("wav/" + it.name, it)) }
+        File(e.outDir, "decodages.csv").takeIf { it.isFile }?.let { files.add(Pair(it.name, it)) }
+        if (files.isEmpty()) {
+            k.alert(tr("Aucun WAV enregistré. Activez « Enregistrer les WAV » dans l'onglet RADIO, puis recevez un signal."))
+            return
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
+        act.saveFile("htmod_wav_$stamp.zip", "application/zip") { out ->
+            java.util.zip.ZipOutputStream(out).use { z ->
+                for ((name, f) in files) {
+                    z.putNextEntry(java.util.zip.ZipEntry(name))
+                    f.inputStream().use { it.copyTo(z) }
+                    z.closeEntry()
+                }
+            }
+        }
+    }
 
     private fun decodeWav(mode: Int) {
         act.pickFile("audio/*") { data, _ ->
