@@ -209,8 +209,12 @@ class MainActivity : Activity() {
 
     private fun askPermissions() {
         val need = ArrayList<String>()
-        need.add(Manifest.permission.BLUETOOTH_CONNECT)
-        need.add(Manifest.permission.BLUETOOTH_SCAN)
+        // « Appareils a proximite » n'existe qu'a partir d'Android 12 (API 31). Avant, BLUETOOTH /
+        // BLUETOOTH_ADMIN sont accordees a l'installation et BLUETOOTH_CONNECT est toujours "refusee".
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            need.add(Manifest.permission.BLUETOOTH_CONNECT)
+            need.add(Manifest.permission.BLUETOOTH_SCAN)
+        }
         if (android.os.Build.VERSION.SDK_INT >= 33) need.add(Manifest.permission.POST_NOTIFICATIONS)
         if (!Prefs.getBoolean("micAsked", false)) { need.add(Manifest.permission.RECORD_AUDIO); Prefs.putBoolean("micAsked", true) }
         val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
@@ -222,7 +226,8 @@ class MainActivity : Activity() {
     }
 
     private fun startAll() {
-        if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+        if (android.os.Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             k.dialog().setTitle("HTMod")
                 .setMessage(tr("HTMod a besoin de l'autorisation « Appareils à proximité » pour se connecter au poste en Bluetooth."))
                 .setPositiveButton(tr("RÉESSAYER")) { _, _ -> askPermissions() }
