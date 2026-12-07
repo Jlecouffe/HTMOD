@@ -6,7 +6,8 @@
  * SSTV reçue. Trois tables : <nom>_aprs, <nom>_pocsag, <nom>_sstv (image en LONGBLOB).
  *
  * Les insertions passent par un fil dédié (jamais sur le fil graphique) ; en cas de serveur injoignable
- * on réessaie avec un délai, sans bloquer l'appli ni perdre le décodage local.
+ * les insertions ratées sont GARDÉES et rejouées automatiquement dès que le serveur répond à nouveau
+ * (plus besoin de « forcewrite » après une coupure), sans bloquer l'appli ni perdre le décodage local.
  */
 package com.htmod;
 
@@ -16,8 +17,10 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.prefs.Preferences;
 
 final class Net {
@@ -25,7 +28,7 @@ final class Net {
 
     private final Preferences prefs = Preferences.userRoot().node("htmod");
     private final Log logger;
-    private final ExecutorService exec = Executors.newSingleThreadExecutor(r -> {
+    private final ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "htmod-net");
         t.setDaemon(true);
         return t;
@@ -194,78 +197,91 @@ final class Net {
         closeQuiet();
         if (!warned) {
             warned = true;
-            logger.log(Tr.t("Réseau : insertion impossible (") + e.getMessage() + Tr.t("), nouvelle tentative plus tard"));
+            logger.log(Tr.t("Réseau : insertion impossible (") + e.getMessage()
+                    + Tr.t("), les décodages sont gardés et seront écrits dès le retour du serveur"));
         }
     }
 
-    // ------------------------------------------------------------------ Insertions (fil dédié)
+    // ------------------------------------------------------------------ Insertions (fil dédié, rejeu automatique)
+
+    /** Une insertion à exécuter sur la connexion ; en cas d'échec elle est gardée et rejouée plus tard. */
+    private interface Insert { void run(Connection c) throws Exception; }
+
+    private final AtomicInteger waiting = new AtomicInteger();   // insertions en attente de rejeu
+    private static final int MAX_WAITING = 5000;                 // borne mémoire : au-delà on abandonne les nouvelles
+
+    private void submit(Insert job) {
+        if (!enabled) return;
+        exec.execute(() -> run(job, false));
+    }
+
+    /** Exécute l'insertion ; si le serveur est injoignable, la replanifie après le délai anti-martèlement. */
+    private void run(Insert job, boolean replay) {
+        if (replay) waiting.decrementAndGet();
+        if (!enabled) return;                                    // collecte désactivée entre-temps : on abandonne
+        try {
+            job.run(conn());
+        } catch (Exception e) {
+            fail(e);
+            if (waiting.get() < MAX_WAITING) {
+                waiting.incrementAndGet();
+                long delay = Math.max(nextTry - System.currentTimeMillis(), 1_000) + 500;
+                exec.schedule(() -> run(job, true), delay, TimeUnit.MILLISECONDS);
+            }
+        }
+    }
 
     void insertAprs(String radio, long time, String callsign, String dest, String type,
                     Double lat, Double lon, String symbol, String info, String tnc2) {
-        if (!enabled) return;
-        exec.submit(() -> {
-            try {
-                PreparedStatement ps = conn().prepareStatement("INSERT INTO `" + table()
-                        + "_aprs`(recu,radio,indicatif,destinataire,type,lat,lon,symbole,info,tnc2) VALUES(?,?,?,?,?,?,?,?,?,?)");
-                ps.setTimestamp(1, new Timestamp(time));
-                ps.setString(2, cut(radio, 40));
-                ps.setString(3, cut(callsign, 16));
-                setStr(ps, 4, cut(dest, 16));
-                setStr(ps, 5, cut(type, 24));
-                if (lat != null) ps.setDouble(6, lat); else ps.setNull(6, Types.DOUBLE);
-                if (lon != null) ps.setDouble(7, lon); else ps.setNull(7, Types.DOUBLE);
-                setStr(ps, 8, cut(symbol, 4));
-                setStr(ps, 9, info);
-                setStr(ps, 10, tnc2);
-                ps.executeUpdate();
-                ps.close();
-            } catch (Exception e) {
-                fail(e);
-            }
+        submit(c -> {
+            PreparedStatement ps = c.prepareStatement("INSERT INTO `" + table()
+                    + "_aprs`(recu,radio,indicatif,destinataire,type,lat,lon,symbole,info,tnc2) VALUES(?,?,?,?,?,?,?,?,?,?)");
+            ps.setTimestamp(1, new Timestamp(time));
+            ps.setString(2, cut(radio, 40));
+            ps.setString(3, cut(callsign, 16));
+            setStr(ps, 4, cut(dest, 16));
+            setStr(ps, 5, cut(type, 24));
+            if (lat != null) ps.setDouble(6, lat); else ps.setNull(6, Types.DOUBLE);
+            if (lon != null) ps.setDouble(7, lon); else ps.setNull(7, Types.DOUBLE);
+            setStr(ps, 8, cut(symbol, 4));
+            setStr(ps, 9, info);
+            setStr(ps, 10, tnc2);
+            ps.executeUpdate();
+            ps.close();
         });
     }
 
     void insertPocsag(String radio, long time, String ric, String func, String baud, String type, String message) {
-        if (!enabled) return;
-        exec.submit(() -> {
-            try {
-                PreparedStatement ps = conn().prepareStatement("INSERT INTO `" + table()
-                        + "_pocsag`(recu,radio,ric,fonction,debit,type,message) VALUES(?,?,?,?,?,?,?)");
-                ps.setTimestamp(1, new Timestamp(time));
-                ps.setString(2, cut(radio, 40));
-                setStr(ps, 3, cut(ric, 16));
-                setStr(ps, 4, cut(func, 8));
-                setStr(ps, 5, cut(baud, 16));
-                setStr(ps, 6, cut(type, 16));
-                setStr(ps, 7, message);
-                ps.executeUpdate();
-                ps.close();
-            } catch (Exception e) {
-                fail(e);
-            }
+        submit(c -> {
+            PreparedStatement ps = c.prepareStatement("INSERT INTO `" + table()
+                    + "_pocsag`(recu,radio,ric,fonction,debit,type,message) VALUES(?,?,?,?,?,?,?)");
+            ps.setTimestamp(1, new Timestamp(time));
+            ps.setString(2, cut(radio, 40));
+            setStr(ps, 3, cut(ric, 16));
+            setStr(ps, 4, cut(func, 8));
+            setStr(ps, 5, cut(baud, 16));
+            setStr(ps, 6, cut(type, 16));
+            setStr(ps, 7, message);
+            ps.executeUpdate();
+            ps.close();
         });
     }
 
     void insertSstv(String radio, long time, String mode, String station, byte[] png, int w, int h, boolean complete) {
-        if (!enabled) return;
-        exec.submit(() -> {
-            try {
-                PreparedStatement ps = conn().prepareStatement("INSERT INTO `" + table()
-                        + "_sstv`(recu,radio,mode,station,largeur,hauteur,complete,format,image) VALUES(?,?,?,?,?,?,?,?,?)");
-                ps.setTimestamp(1, new Timestamp(time));
-                ps.setString(2, cut(radio, 40));
-                setStr(ps, 3, cut(mode, 24));
-                setStr(ps, 4, cut(station, 16));
-                ps.setInt(5, w);
-                ps.setInt(6, h);
-                ps.setInt(7, complete ? 1 : 0);
-                ps.setString(8, "PNG");
-                if (png != null) ps.setBytes(9, png); else ps.setNull(9, Types.LONGVARBINARY);
-                ps.executeUpdate();
-                ps.close();
-            } catch (Exception e) {
-                fail(e);
-            }
+        submit(c -> {
+            PreparedStatement ps = c.prepareStatement("INSERT INTO `" + table()
+                    + "_sstv`(recu,radio,mode,station,largeur,hauteur,complete,format,image) VALUES(?,?,?,?,?,?,?,?,?)");
+            ps.setTimestamp(1, new Timestamp(time));
+            ps.setString(2, cut(radio, 40));
+            setStr(ps, 3, cut(mode, 24));
+            setStr(ps, 4, cut(station, 16));
+            ps.setInt(5, w);
+            ps.setInt(6, h);
+            ps.setInt(7, complete ? 1 : 0);
+            ps.setString(8, "PNG");
+            if (png != null) ps.setBytes(9, png); else ps.setNull(9, Types.LONGVARBINARY);
+            ps.executeUpdate();
+            ps.close();
         });
     }
 
