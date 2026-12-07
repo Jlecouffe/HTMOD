@@ -3,6 +3,10 @@
  * mot de passe) et du nom de table, génération du SQL de création des tables (à importer dans phpMyAdmin),
  * test de la connexion et interrupteur d'activation de la collecte. Les décodages de toutes les radios
  * connectées sont ensuite insérés en direct (voir Net.java).
+ *
+ * En dessous, « RÉCEPTIONS DU RÉSEAU » LIT la base : les dernières lignes APRS / POCSAG / SSTV insérées
+ * par toutes les radios du réseau, rafraîchies toutes les 10 s (quand l'onglet est affiché) ou au bouton
+ * RAFRAÎCHIR ; double-clic sur une ligne SSTV pour voir l'image stockée.
  */
 package com.htmod;
 
@@ -43,6 +47,24 @@ final class NetPanel extends JPanel {
     private final JTextField tableField = Shack.field("htmod", 16);
     private final Shack.Switch onSw;
     private final JLabel status;
+
+    // --- Lecture de la base : « Réceptions du réseau » ---
+    private static final String[] KINDS = {"aprs", "pocsag", "sstv"};
+    private static final String[][] COLS = {
+        {"heure", "radio", "indicatif", "type", "position", "info"},
+        {"heure", "radio", "ric", "fonction", "débit", "type", "message"},
+        {"heure", "radio", "mode", "taille", "état"},
+    };
+    private int kind;                                     // 0 = APRS, 1 = POCSAG, 2 = SSTV
+    private final javax.swing.table.DefaultTableModel rowsModel =
+            new javax.swing.table.DefaultTableModel(COLS[0], 0) {
+                @Override public boolean isCellEditable(int r, int c) { return false; }
+            };
+    private final javax.swing.JTable rowsTable = new javax.swing.JTable(rowsModel);
+    private final java.util.List<Long> rowIds = new java.util.ArrayList<>();   // id SQL de chaque ligne affichée
+    private final JLabel rowsInfo = Shack.label(" ", Shack.mono(11.5f), Shack.MUTED);
+    private final javax.swing.Timer refreshTimer = new javax.swing.Timer(10_000, e -> refreshRows(false));
+    private volatile boolean reading;                     // une seule lecture à la fois
 
     NetPanel(Net net, Frame owner, File outDir) {
         super(new BorderLayout(0, 10));
@@ -108,10 +130,125 @@ final class NetPanel extends JPanel {
         col.add(Box.createVerticalStrut(8));
         status = Shack.label(" ", Shack.mono(12f), Shack.MUTED);
         col.add(left(status));
-        col.add(Box.createVerticalGlue());
 
         add(col, BorderLayout.NORTH);
+        add(viewer(), BorderLayout.CENTER);
         refreshStatus();
+
+        // Rafraîchissement automatique quand l'onglet est affiché (et première lecture à l'ouverture).
+        addHierarchyListener(e -> {
+            if (isShowing()) { refreshTimer.start(); refreshRows(false); }
+            else refreshTimer.stop();
+        });
+    }
+
+    /** La vue « Réceptions du réseau » : lecture des dernières lignes de la base (toutes les radios). */
+    private JComponent viewer() {
+        JPanel wrap = new JPanel(new BorderLayout(0, 6));
+        wrap.setOpaque(false);
+        wrap.setBorder(new EmptyBorder(14, 0, 0, 0));
+
+        JPanel head = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        head.setOpaque(false);
+        head.add(Shack.label(Tr.t("RÉCEPTIONS DU RÉSEAU (toutes les radios)"),
+                Shack.tracked(Shack.mono(11f), 0.16f), Shack.MUTED));
+        Shack.choice(head, new String[]{"APRS", "POCSAG", "SSTV"}, 0, i -> {
+            kind = i;
+            rowsModel.setDataVector(new Object[0][], COLS[kind]);
+            rowIds.clear();
+            refreshRows(true);
+        });
+        Shack.Key refreshKey = new Shack.Key(Tr.t("RAFRAÎCHIR")).font(Shack.bold(11.5f));
+        refreshKey.setPreferredSize(new Dimension(130, 32));
+        refreshKey.addActionListener(e -> refreshRows(true));
+        head.add(refreshKey);
+        head.add(rowsInfo);
+        wrap.add(head, BorderLayout.NORTH);
+
+        Shack.styleTable(rowsTable, 0, 2);
+        rowsTable.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mouseClicked(java.awt.event.MouseEvent e) {
+                if (e.getClickCount() == 2 && kind == 2) showSstv(rowsTable.rowAtPoint(e.getPoint()));
+            }
+        });
+        wrap.add(Shack.scroll(rowsTable), BorderLayout.CENTER);
+        return wrap;
+    }
+
+    /** Relit les dernières lignes de la base (fil de travail) et remplit le tableau (fil graphique). */
+    private void refreshRows(boolean manual) {
+        if (reading) return;
+        if (net.host().isEmpty() || net.base().isEmpty()) {
+            if (manual) rowsInfo.setText(Tr.t("Renseignez le serveur et la base."));
+            return;
+        }
+        reading = true;
+        if (manual) rowsInfo.setText(Tr.t("Lecture…"));
+        final int k = kind;
+        new Thread(() -> {
+            try {
+                java.util.List<Object[]> rows = net.readRows(KINDS[k], 200);
+                SwingUtilities.invokeLater(() -> {
+                    if (k != kind) return;                       // l'utilisateur a changé de vue entre-temps
+                    java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("dd/MM HH:mm:ss");
+                    rowIds.clear();
+                    Object[][] data = new Object[rows.size()][];
+                    for (int i = 0; i < rows.size(); i++) {
+                        Object[] r = rows.get(i);
+                        rowIds.add(((Number) r[0]).longValue());
+                        String when = r[1] instanceof java.util.Date ? df.format((java.util.Date) r[1]) : String.valueOf(r[1]);
+                        if (k == 0) {                            // aprs : id,recu,radio,indicatif,type,lat,lon,info
+                            String pos = r[5] != null && r[6] != null
+                                    ? String.format(java.util.Locale.ROOT, "%.5f, %.5f",
+                                            ((Number) r[5]).doubleValue(), ((Number) r[6]).doubleValue()) : "";
+                            data[i] = new Object[]{when, s(r[2]), s(r[3]), s(r[4]), pos, s(r[7])};
+                        } else if (k == 1) {                     // pocsag : id,recu,radio,ric,fonction,debit,type,message
+                            data[i] = new Object[]{when, s(r[2]), s(r[3]), s(r[4]), s(r[5]), s(r[6]),
+                                    s(r[7]).replace('\n', ' ')};
+                        } else {                                 // sstv : id,recu,radio,mode,largeur,hauteur,complete
+                            boolean ok = r[6] instanceof Number && ((Number) r[6]).intValue() != 0;
+                            data[i] = new Object[]{when, s(r[2]), s(r[3]), s(r[4]) + "×" + s(r[5]),
+                                    ok ? Tr.t("complète") : Tr.t("partielle")};
+                        }
+                    }
+                    rowsModel.setDataVector(data, COLS[k]);
+                    rowsInfo.setText(rows.size() + Tr.t(" ligne(s) · ") + df.format(new java.util.Date())
+                            + (k == 2 ? Tr.t("  (double-clic : voir l'image)") : ""));
+                });
+            } catch (Exception e) {
+                SwingUtilities.invokeLater(() -> rowsInfo.setText(Tr.t("Lecture impossible : ") + e.getMessage()));
+            } finally {
+                reading = false;
+            }
+        }, "htmod-net-read").start();
+    }
+
+    private static String s(Object o) { return o == null ? "" : String.valueOf(o); }
+
+    /** Double-clic sur une ligne SSTV : charge l'image depuis la base et l'affiche (agrandie ×3). */
+    private void showSstv(int viewRow) {
+        if (viewRow < 0 || viewRow >= rowIds.size()) return;
+        long id = rowIds.get(rowsTable.convertRowIndexToModel(viewRow));
+        new Thread(() -> {
+            try {
+                byte[] png = net.readSstvImage(id);
+                java.awt.image.BufferedImage img = png == null ? null
+                        : javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(png));
+                SwingUtilities.invokeLater(() -> {
+                    if (img == null) { rowsInfo.setText(Tr.t("Pas d'image stockée pour cette ligne.")); return; }
+                    JDialog dlg = new JDialog(owner, "SSTV · " + id, java.awt.Dialog.ModalityType.MODELESS);
+                    JLabel pic = new JLabel(new javax.swing.ImageIcon(
+                            img.getScaledInstance(img.getWidth() * 3, img.getHeight() * 3, java.awt.Image.SCALE_SMOOTH)));
+                    pic.setBorder(new EmptyBorder(10, 10, 10, 10));
+                    dlg.setContentPane(pic);
+                    dlg.pack();
+                    dlg.setLocationRelativeTo(owner);
+                    dlg.setVisible(true);
+                });
+            } catch (Exception e) {
+                SwingUtilities.invokeLater(() -> rowsInfo.setText(Tr.t("Lecture impossible : ") + e.getMessage()));
+            }
+        }, "htmod-net-img").start();
     }
 
     /** Lit les champs dans Net (et les persiste). */

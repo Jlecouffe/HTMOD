@@ -285,6 +285,47 @@ final class Net {
         });
     }
 
+    // ------------------------------------------------------------------ Lecture (vue « Réceptions du réseau »)
+
+    /** Dernières lignes d'une table (id décroissant), SANS l'image SSTV (voir readSstvImage).
+     *  kind : "aprs", "pocsag" ou "sstv". Bloquant : à appeler hors du fil graphique. */
+    java.util.List<Object[]> readRows(String kind, int limit) throws Exception {
+        String t = table();
+        int n = Math.max(1, Math.min(limit, 1000));
+        String sql;
+        if ("aprs".equals(kind))
+            sql = "SELECT id,recu,radio,indicatif,type,lat,lon,info FROM `" + t + "_aprs` ORDER BY id DESC LIMIT " + n;
+        else if ("pocsag".equals(kind))
+            sql = "SELECT id,recu,radio,ric,fonction,debit,type,message FROM `" + t + "_pocsag` ORDER BY id DESC LIMIT " + n;
+        else
+            sql = "SELECT id,recu,radio,mode,largeur,hauteur,complete FROM `" + t + "_sstv` ORDER BY id DESC LIMIT " + n;
+        Class.forName("org.mariadb.jdbc.Driver");
+        try (Connection c = DriverManager.getConnection(url(), user(), pass());
+             java.sql.Statement st = c.createStatement();
+             java.sql.ResultSet rs = st.executeQuery(sql)) {
+            int cols = rs.getMetaData().getColumnCount();
+            java.util.List<Object[]> out = new java.util.ArrayList<>();
+            while (rs.next()) {
+                Object[] row = new Object[cols];
+                for (int i = 0; i < cols; i++) row[i] = rs.getObject(i + 1);
+                out.add(row);
+            }
+            return out;
+        }
+    }
+
+    /** Image PNG d'une ligne SSTV (LONGBLOB) ; null si absente. Bloquant : hors du fil graphique. */
+    byte[] readSstvImage(long id) throws Exception {
+        Class.forName("org.mariadb.jdbc.Driver");
+        try (Connection c = DriverManager.getConnection(url(), user(), pass());
+             PreparedStatement ps = c.prepareStatement("SELECT image FROM `" + table() + "_sstv` WHERE id=?")) {
+            ps.setLong(1, id);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getBytes(1) : null;
+            }
+        }
+    }
+
     private static void setStr(PreparedStatement ps, int i, String s) throws SQLException {
         if (s == null) ps.setNull(i, Types.VARCHAR); else ps.setString(i, s);
     }
