@@ -55,7 +55,14 @@ if (Test-Path $go) {
 $src = @((Get-ChildItem "$w\src\com\htmod\*.java").FullName)
 & javac -encoding UTF-8 --release 17 -Xlint:-options -d "$out\classes" $src
 if ($LASTEXITCODE -ne 0) { Fail "javac" }
-& jar --create --file "$out\stage\htmod.jar" --main-class com.htmod.App -C "$out\classes" . -C "$w\res" .
+# Pilote MySQL/MariaDB (version RESEAU) : copie a cote du jar, reference dans le Class-Path du manifeste.
+$driver = Get-ChildItem "$w\lib\mariadb-java-client-*.jar" -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $driver) { Fail "pilote MariaDB absent dans lib\ (mariadb-java-client-*.jar)" }
+Copy-Item -Force $driver.FullName "$out\stage\$($driver.Name)"
+$manifest = "$out\manifest.txt"
+Set-Content -Encoding ascii -Path $manifest -Value "Class-Path: $($driver.Name)"
+Add-Content -Encoding ascii -Path $manifest -Value ""
+& jar --create --file "$out\stage\htmod.jar" --main-class com.htmod.App --manifest $manifest -C "$out\classes" . -C "$w\res" .
 if ($LASTEXITCODE -ne 0) { Fail "jar" }
 # Icone (logo HT) de HTMod.exe et de l'installateur, dessinee par Logo.java ; apercu des tailles dans out\logo-apercu.png
 & java -cp "$out\classes" com.htmod.Logo "$out\htmod.ico" "$out\logo-apercu.png"
@@ -71,39 +78,26 @@ if (-not $NoTest) {
 
 # 4. Paquet autonome (runtime Java reduit inclus).
 Remove-Item -Recurse -Force "$w\dist" -ErrorAction SilentlyContinue
-& jpackage --type app-image --name HTMod --app-version $Version --vendor HTMod `
+& jpackage --type app-image --name HTModRes --app-version $Version --vendor HTMod `
     --input "$out\stage" --main-jar htmod.jar --main-class com.htmod.App --icon "$out\htmod.ico" `
-    --add-modules java.desktop,java.prefs,java.net.http,jdk.crypto.ec,jdk.charsets,java.naming,jdk.localedata,jdk.httpserver `
+    --add-modules java.desktop,java.prefs,java.net.http,jdk.crypto.ec,jdk.charsets,java.naming,jdk.localedata,jdk.httpserver,java.sql,java.security.sasl,java.management `
     --java-options "-Dsun.java2d.uiScale.enabled=true" `
     --dest "$w\dist"
 if ($LASTEXITCODE -ne 0) { Fail "jpackage" }
-Compress-Archive -Force -Path "$w\dist\HTMod" -DestinationPath "$w\dist\HTMod-windows.zip"
+Compress-Archive -Force -Path "$w\dist\HTModRes" -DestinationPath "$w\dist\HTModRes-windows.zip"
 
 # 5. Installateur (Inno Setup 6 : winget install JRSoftware.InnoSetup) ; propose l'icone sur le Bureau.
 $iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
         "$env:ProgramFiles\Inno Setup 6\ISCC.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($iscc) {
-    & $iscc /Q "/DAppDir=$w\dist\HTMod" "/DOutDir=$w" "/DAppVersion=$Version" "/DIconFile=$out\htmod.ico" "$w\installer\HTMod.iss"
+    & $iscc /Q "/DAppDir=$w\dist\HTModRes" "/DOutDir=$w" "/DAppVersion=$Version" "/DIconFile=$out\htmod.ico" "$w\installer\HTModRes.iss"
     if ($LASTEXITCODE -ne 0) { Fail "Inno Setup" }
-    $sha = (Get-FileHash -Algorithm SHA256 "$w\HTMod-Setup.exe").Hash.ToLower()
-    [IO.File]::WriteAllText("$w\HTMod-Setup.exe.sha256", "$sha  HTMod-Setup.exe`n")
-    Write-Host "OK : $w\HTMod-Setup.exe (SHA-256 $sha)" -ForegroundColor Green
+    $sha = (Get-FileHash -Algorithm SHA256 "$w\HTModRes-Setup.exe").Hash.ToLower()
+    [IO.File]::WriteAllText("$w\HTModRes-Setup.exe.sha256", "$sha  HTModRes-Setup.exe`n")
+    Write-Host "OK : $w\HTModRes-Setup.exe (SHA-256 $sha)" -ForegroundColor Green
 } else {
-    Write-Host "Inno Setup absent : HTMod-Setup.exe non reconstruit" -ForegroundColor Yellow
+    Write-Host "Inno Setup absent : HTModRes-Setup.exe non reconstruit" -ForegroundColor Yellow
 }
 
-# 6. Release GitHub (gh auth login au prealable) : tag v<version>, installateur et empreinte joints.
-#    Les postes installes la voient au demarrage (Options > Rechercher une mise a jour).
-if ($Release) {
-    if (-not $iscc) { Fail "Inno Setup requis pour publier" }
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Fail "GitHub CLI absent (winget install GitHub.cli)" }
-    if (git -C $w status --porcelain -- src res installer bridge build.ps1) { Fail "modifications non commitees : commitez et poussez avant de publier" }
-    if (-not $Notes) { $Notes = "HTMod $Version" }
-    & gh release create "v$Version" "$w\HTMod-Setup.exe" "$w\HTMod-Setup.exe.sha256" --repo Jlecouffe/HTMOD `
-        --title "HTMod $Version" --notes $Notes --target main
-    if ($LASTEXITCODE -ne 0) { Fail "gh release create (version deja publiee ? gh auth login ?)" }
-    Write-Host "OK : Release v$Version publiee" -ForegroundColor Green
-}
-
-Write-Host "OK : $w\dist\HTMod\HTMod.exe" -ForegroundColor Green
-if ($Run) { & "$w\dist\HTMod\HTMod.exe" }
+Write-Host "OK : $w\dist\HTModRes\HTModRes.exe" -ForegroundColor Green
+if ($Run) { & "$w\dist\HTModRes\HTModRes.exe" }

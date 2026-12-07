@@ -76,6 +76,10 @@ final class Rt950Panel implements Rt950.Listener {
         java.util.List<SatCatalog.Sat> satellites();
         /** Met a jour les TLE (serveur Benshi + CelesTrak) et renvoie un message d'etat. */
         default String refreshSatellites() { return ""; }
+        /** Message POCSAG decode par le poste (version reseau : stockage en base). */
+        default void pocsag(String ric, String func, String baud, String type, String message) { }
+        /** Image SSTV complete recue par le poste (version reseau : stockage en base). */
+        default void sstvImage(String mode, java.awt.image.BufferedImage img) { }
     }
 
     /** Couleurs du journal des decodeurs (declog.h DL_*), comme l'ecran du poste. */
@@ -450,8 +454,19 @@ final class Rt950Panel implements Rt950.Listener {
         }
         if (ric.isEmpty() && body.length() == 0) return;
         pocModel.add(tf.format(new Date()), ric, func, baud, type, body.toString());
+        host.pocsag(ric, func, baud, type, body.toString());
         int n = pocModel.getRowCount();
         pocCount.setText(n + Tr.t(n > 1 ? " messages" : " message"));
+    }
+
+    /** Messages POCSAG déjà reçus par le poste, du plus ancien au plus récent (réécriture réseau « forcewrite »). */
+    java.util.List<String[]> storedPocsag() {
+        java.util.List<String[]> out = new java.util.ArrayList<>();
+        for (int i = pocModel.getRowCount() - 1; i >= 0; i--)
+            out.add(new String[]{String.valueOf(pocModel.getValueAt(i, 0)), String.valueOf(pocModel.getValueAt(i, 1)),
+                    String.valueOf(pocModel.getValueAt(i, 2)), String.valueOf(pocModel.getValueAt(i, 3)),
+                    String.valueOf(pocModel.getValueAt(i, 4)), String.valueOf(pocModel.getValueAt(i, 5))});
+        return out;
     }
 
     /** La couleur d'epingle de MapPanel la plus proche de la categorie du poste. */
@@ -1409,6 +1424,11 @@ final class Rt950Panel implements Rt950.Listener {
             if (state == 1 && srcHeight > 0) text += Tr.t("  ligne ") + srcLine + " / " + srcHeight;
             if (images > 0) text += "  (" + images + Tr.t(" image(s) reçue(s))");
             sstvInfo.setText(text);
+            if (state == 2) {                       // image complète : copie envoyée à la collecte réseau
+                BufferedImage copy = new BufferedImage(160, 128, BufferedImage.TYPE_INT_RGB);
+                copy.createGraphics().drawImage(sstvImg, 0, 0, null);
+                host.sstvImage(mode, copy);
+            }
         });
     }
 

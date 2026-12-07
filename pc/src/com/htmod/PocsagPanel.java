@@ -434,6 +434,17 @@ final class PocsagPanel extends JPanel {
         JOptionPane.showMessageDialog(this, s, "POCSAG", JOptionPane.WARNING_MESSAGE);
     }
 
+    /** Messages déjà affichés, du plus ancien au plus récent : {heure, ric, fonction, débit, type, message}
+     *  (réécriture réseau « forcewrite »). */
+    java.util.List<String[]> storedMessages() {
+        java.util.List<String[]> out = new java.util.ArrayList<>();
+        for (int i = model.getRowCount() - 1; i >= 0; i--)
+            out.add(new String[]{String.valueOf(model.getValueAt(i, 0)), String.valueOf(model.getValueAt(i, 1)),
+                    String.valueOf(model.getValueAt(i, 2)), String.valueOf(model.getValueAt(i, 3)),
+                    String.valueOf(model.getValueAt(i, 4)), String.valueOf(model.getValueAt(i, 5))});
+        return out;
+    }
+
     // ------------------------------------------------------------------ Tableau
 
     private static final class MsgModel extends AbstractTableModel {

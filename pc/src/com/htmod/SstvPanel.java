@@ -53,6 +53,8 @@ final class SstvPanel extends JPanel {
         void log(String s);
         void notify(String title, String text);
         void csv(String type, String id, String details);
+        /** Image SSTV reçue (version réseau : stockage en base). Par défaut sans effet. */
+        default void image(String mode, BufferedImage img, boolean complete) { }
     }
 
     private static final int[] LEVELS = {40, 60, 80, 100};
@@ -298,6 +300,7 @@ final class SstvPanel extends JPanel {
         host.log(Tr.t("SSTV : image reçue ") + what + " → " + f.getName());
         host.csv("SSTV", m.name, f.getName() + (complete ? "" : Tr.t(" / partielle")));
         host.notify(Tr.t("Image SSTV reçue"), what);
+        host.image(m.name, img, complete);
         SwingUtilities.invokeLater(() -> {
             rxView.set(img);
             addThumb(f, img, true);

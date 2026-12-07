@@ -161,6 +161,8 @@ public final class App implements Radio.Listener, Decoders.Listener {
     /** Envoi des messages POCSAG recus vers un groupe WhatsApp (Options > WHATSAPP). */
     private final WhatsApp whatsapp;
     private final JLabel waLbl = new JLabel();
+    /** Version RÉSEAU : collecte des décodages de toutes les radios vers une base MySQL/MariaDB. */
+    private Net net;
 
     public static void main(String[] args) {
         System.setProperty("awt.useSystemAAFontSettings", "on");
@@ -184,6 +186,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
         String local = System.getenv("LOCALAPPDATA");
         whatsapp = new WhatsApp(findExe("wabridge.exe"),
                 new File(local != null ? new File(local, "HTMod") : new File(outDir, ".prive"), "whatsapp"), this::log);
+        net = new Net(this::log);
     }
 
     /** btbridge.exe est livre a cote de l'application (dossier app\ de jpackage, ou dossier courant). */
@@ -204,7 +207,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
     // ------------------------------------------------------------------ Construction de l'interface
 
     private void show() {
-        frame = new JFrame(Tr.t("HTMod – SARSAT, radiosondes & APRS"));
+        frame = new JFrame(Tr.t("HTMod RÉSEAU – SARSAT, radiosondes & APRS (collecte MySQL)"));
         frame.setIconImages(Logo.windowImages());
         frame.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
         frame.addWindowListener(new WindowAdapter() {
@@ -611,7 +614,11 @@ public final class App implements Radio.Listener, Decoders.Listener {
             }
             @Override public void csv(String type, String id, String details) { decoders.logExternal(type, id, details); }
             @Override public void saveWav(String prefix, short[] pcm, int n) { decoders.saveWavExternal(prefix, pcm, n); }
-            @Override public void forward(Pocsag.Message m, String type, String body, String time) { whatsapp.pocsag(m, type, body, time); }
+            @Override public void forward(Pocsag.Message m, String type, String body, String time) {
+                whatsapp.pocsag(m, type, body, time);
+                if (net != null) net.insertPocsag(radioLabel(), System.currentTimeMillis(),
+                        String.valueOf(m.address), "F" + m.function, m.baud + " bd" + (m.afsk ? " AFSK" : ""), type, body);
+            }
         });
         addView(tabBar, "POCSAG", Shack.PAGER, pocsag);
         sstv = new SstvPanel(new SstvPanel.Host() {
@@ -623,6 +630,10 @@ public final class App implements Radio.Listener, Decoders.Listener {
                 if (tray != null) SwingUtilities.invokeLater(() -> tray.displayMessage(title, text, TrayIcon.MessageType.INFO));
             }
             @Override public void csv(String type, String id, String details) { decoders.logExternal(type, id, details); }
+            @Override public void image(String mode, java.awt.image.BufferedImage img, boolean complete) {
+                if (net != null) net.insertSstv(radioLabel(), System.currentTimeMillis(), mode, null,
+                        pngBytes(img), img.getWidth(), img.getHeight(), complete);
+            }
         }, outDir);
         addView(tabBar, "SSTV", Shack.PICTURE, sstv);
         vfo = new VfoPanel(new VfoPanel.Host() {
@@ -655,7 +666,20 @@ public final class App implements Radio.Listener, Decoders.Listener {
         logWell.setLayout(new BorderLayout());
         logWell.setBorder(new EmptyBorder(2, 2, 2, 2));
         logWell.add(Shack.scroll(logArea));
-        addView(tabBar, "JOURNAL", Shack.WAVE, logWell);
+        // Ligne de commande (version réseau) : « forcewrite » réécrit dans la base les décodages déjà reçus.
+        JPanel journal = new JPanel(new BorderLayout(0, 8));
+        journal.setOpaque(false);
+        journal.add(logWell, BorderLayout.CENTER);
+        JPanel cmdBar = new JPanel(new BorderLayout(6, 0));
+        cmdBar.setOpaque(false);
+        cmdBar.add(Shack.label(">", Shack.monoBold(15f), Shack.CYAN), BorderLayout.WEST);
+        JTextField cmdField = Shack.field("", 48);
+        cmdField.setToolTipText(Tr.t("Commandes : forcewrite (écrire dans la base ce qui est déjà reçu), help"));
+        cmdField.addActionListener(e -> { String c = cmdField.getText().trim(); cmdField.setText(""); runCommand(c); });
+        cmdBar.add(cmdField, BorderLayout.CENTER);
+        journal.add(cmdBar, BorderLayout.SOUTH);
+        addView(tabBar, "JOURNAL", Shack.WAVE, journal);
+        addView(tabBar, "RÉSEAU", Shack.GLOBE, new NetPanel(net, frame, outDir));
 
         // RD-55 Pro / RT-950 Pro (firmware Sarsat) : ses propres catégories, montrées seules
         // quand ce poste est choisi dans la carte RADIO (miroir de son appli Android)
@@ -669,6 +693,15 @@ public final class App implements Radio.Listener, Decoders.Listener {
             }
             @Override public void aprsStation(String src, double lat, double lon, char symT, char symC, String sub, String via) {
                 logRt950Station(src, lat, lon, symT, symC, sub, via);
+                if (net != null) net.insertAprs("RT-950", System.currentTimeMillis(), src, null, Tr.t("Station"),
+                        lat, lon, "" + symT + symC, sub, via);
+            }
+            @Override public void pocsag(String ric, String func, String baud, String type, String message) {
+                if (net != null) net.insertPocsag("RT-950", System.currentTimeMillis(), ric, func, baud, type, message);
+            }
+            @Override public void sstvImage(String mode, java.awt.image.BufferedImage img) {
+                if (net != null) net.insertSstv("RT-950", System.currentTimeMillis(), mode, null,
+                        pngBytes(img), img.getWidth(), img.getHeight(), true);
             }
             @Override public java.util.List<SatCatalog.Sat> satellites() {
                 return sats != null ? sats.catalogSats() : new java.util.ArrayList<>();
@@ -1504,18 +1537,19 @@ public final class App implements Radio.Listener, Decoders.Listener {
         return "KISS".equals(origin) ? 1 : 0;              // audio / TNC / ÉMIS = Benshi (type 0)
     }
 
-    /** Onglets communs aux deux modes d'affichage (660/PC et RT-950). */
+    /** Le RT-950 est choisi : seules ses catégories sont montrées (État, Écran, Décodeurs, APRS, SSTV, Photo, Canaux). */
+    /** Onglets visibles dans les deux modes d'affichage (660/PC et RT-950). */
     private static boolean isCommonTab(String key) {
-        return "CARTE".equals(key);
+        return "CARTE".equals(key) || "JOURNAL".equals(key) || "RÉSEAU".equals(key);
     }
 
-    /** Le RT-950 est choisi : seules ses catégories sont montrées (État, Écran, Décodeurs, APRS, SSTV, Photo, Canaux). */
     private void showRt950Tabs(boolean rt) {
         if (tabs.isEmpty()) return;             // appelé une première fois avant la construction des onglets
         for (Map.Entry<String, Shack.Key> e : tabs.entrySet()) {
             boolean is950 = e.getKey().startsWith("950");
-            // la CARTE (points GPS, COUV/VENT/TOPO...) et les SATELLITES sont communs aux deux modes
-            boolean show = rt ? (is950 || isCommonTab(e.getKey())) : !is950;
+            // CARTE, JOURNAL et RÉSEAU sont communs aux deux modes (la collecte réseau vaut aussi pour le RT-950)
+            boolean common = isCommonTab(e.getKey());
+            boolean show = rt ? (is950 || common) : !is950;
             e.getValue().setVisible(show);
             Component s = tabStruts.get(e.getKey());
             if (s != null) s.setVisible(show);
@@ -1783,6 +1817,10 @@ public final class App implements Radio.Listener, Decoders.Listener {
         applyTelemetry(r);
         logAprs(origin, r.tnc2);
         showReport(r, origin, now);
+        if (net != null && !"fichier".equals(origin) && !Tr.t("ÉMIS").equals(origin))
+            net.insertAprs(radioLabel(), now, r.name, r.addressee, r.type,
+                    r.hasPos ? r.lat : null, r.hasPos ? r.lon : null,
+                    "" + r.symTable + r.symCode, r.summary(), r.tnc2);
         if (r.message != null && !Tr.t("Accusé").equals(r.type) && !Telemetry.isDefinition(r.message)) {
             // numéro de message éventuel en fin de texte (« …{27 »)
             String body = r.message, no = "";
@@ -1803,6 +1841,101 @@ public final class App implements Radio.Listener, Decoders.Listener {
                 SwingUtilities.invokeLater(() -> tray.displayMessage(title, r.message, TrayIcon.MessageType.INFO));
             }
         }
+    }
+
+    /** Encode une image en PNG (pour le stockage réseau SSTV) ; null si échec. */
+    static byte[] pngBytes(java.awt.image.BufferedImage img) {
+        try {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(img, "png", out);
+            return out.toByteArray();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Nom de la radio source (pour la colonne « radio » de la base réseau) : profil connecté, sinon poste. */
+    private String radioLabel() {
+        Profile p = connectedByType.get(0);
+        if (p != null) return p.name;
+        if (device != null) return device.name;
+        return "RADIO";
+    }
+
+    // ------------------------------------------------------------------ Ligne de commande du JOURNAL (version réseau)
+
+    private void runCommand(String c) {
+        if (c.isEmpty()) return;
+        log("> " + c);
+        switch (c.toLowerCase(Locale.ROOT)) {
+            case "help": case "?":
+                log(Tr.t("Commandes : forcewrite = écrire dans la base les APRS/POCSAG/SSTV déjà reçus ; help."));
+                break;
+            case "forcewrite": case "fw":
+                forceWrite();
+                break;
+            default:
+                log(Tr.t("Commande inconnue : ") + c + Tr.t("  (tapez « help »)"));
+        }
+    }
+
+    /** Réécrit dans la base de données tout ce qui est déjà connu (stations APRS de la carte, messages POCSAG
+     *  des deux radios, images SSTV enregistrées sur le disque). Utile après avoir activé la collecte en retard. */
+    private void forceWrite() {
+        if (net == null || !net.enabled()) {
+            log(Tr.t("forcewrite : activez d'abord la collecte réseau (onglet RÉSEAU)."));
+            return;
+        }
+        new Thread(() -> {
+            int a = 0, p = 0, s = 0;
+            for (MapPanel.Marker m : map.aprsMarkers()) {
+                String radio = m.source == 1 ? "RT-950" : "RT-660/PC";
+                net.insertAprs(radio, m.time, m.title, null, Tr.t("Station"),
+                        m.lat, m.lon, "" + m.symTable + m.symCode, m.subtitle, m.details);
+                a++;
+            }
+            for (String[] r : pocsag.storedMessages()) {
+                net.insertPocsag("RT-660/PC", System.currentTimeMillis(), r[1], r[2], r[3], r[4], r[5]);
+                p++;
+            }
+            if (rt950Panel != null) for (String[] r : rt950Panel.storedPocsag()) {
+                net.insertPocsag("RT-950", System.currentTimeMillis(), r[1], r[2], r[3], r[4], r[5]);
+                p++;
+            }
+            s = forceWriteSstv();
+            final int fa = a, fp = p, fs = s;
+            log(Tr.t("forcewrite : ") + fa + Tr.t(" APRS, ") + fp + Tr.t(" POCSAG, ") + fs
+                    + Tr.t(" SSTV mis en file vers la base."));
+        }, "htmod-forcewrite").start();
+    }
+
+    /** Réécrit les images SSTV déjà enregistrées (dossier « sstv » des résultats) ; renvoie le nombre traité. */
+    private int forceWriteSstv() {
+        File d = new File(outDir, "sstv");
+        File[] files = d.listFiles((dir, n) -> n.toLowerCase(Locale.ROOT).endsWith(".png"));
+        if (files == null) return 0;
+        int n = 0;
+        SimpleDateFormat stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT);
+        for (File f : files) {
+            try {
+                java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(f);
+                if (img == null) continue;
+                byte[] bytes = java.nio.file.Files.readAllBytes(f.toPath());
+                String name = f.getName();
+                boolean complete = !name.contains("_partiel");
+                String mode = "";
+                long t = f.lastModified();
+                int us = name.indexOf('_');
+                if (us > 0) {
+                    mode = name.substring(us + 1).replace(".png", "").replace("_partiel", "");
+                    try { t = stamp.parse(name.substring(0, us)).getTime(); } catch (Exception ignore) { }
+                }
+                net.insertSstv("RT-660/PC", t, mode, null, bytes, img.getWidth(), img.getHeight(), complete);
+                n++;
+            } catch (Exception ignore) {
+            }
+        }
+        return n;
     }
 
     /** Télémétrie : enregistre les définitions reçues et, pour une trame « T# », remplace le texte brut

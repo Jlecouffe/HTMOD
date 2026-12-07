@@ -335,6 +335,13 @@ final class MapPanel extends JComponent {
         return n;
     }
 
+    /** Copie des épingles APRS connues (les deux sources), pour la réécriture réseau « forcewrite ». */
+    List<Marker> aprsMarkers() {
+        List<Marker> out = new ArrayList<>();
+        synchronized (markers) { for (Marker m : markers.values()) if (m.kind == KIND_APRS) out.add(m); }
+        return out;
+    }
+
     /** Retire de la carte toutes les epingles d'un indicatif de base (liste noire APRS). */
     void removeByCall(String base) {
         if (base == null || base.isEmpty()) return;
