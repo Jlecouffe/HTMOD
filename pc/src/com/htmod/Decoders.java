@@ -28,7 +28,9 @@ import java.util.concurrent.TimeUnit;
 
 final class Decoders {
     static final int SAMPLE_RATE = 32000;
-    static final int MODE_NONE = 0, MODE_SARSAT = 1, MODE_SONDE = 2;
+    static final int MODE_NONE = 0, MODE_SARSAT = 1, MODE_SONDE = 2, MODE_METEO433 = 3;
+    /** Nature des detections des sondes meteo domestiques 433 MHz. */
+    static final String KIND_METEO433 = "METEO433";
     private static final long FLUSH_GAP_MS = 300;
 
     /** Un decodage pret a afficher. */
@@ -80,6 +82,8 @@ final class Decoders {
         String n = name.trim().toLowerCase(Locale.ROOT);
         if (n.equals("sarsat")) return MODE_SARSAT;
         if (n.equals("radiosonde")) return MODE_SONDE;
+        // sondes meteo domestiques : canal « 433 », « Meteo », « Météo 433 »...
+        if (n.contains("433") || n.contains("meteo") || n.contains("météo")) return MODE_METEO433;
         return MODE_NONE;
     }
 
@@ -89,7 +93,7 @@ final class Decoders {
     }
 
     static String modeName(int mode) {
-        return mode == MODE_SARSAT ? "SARSAT" : mode == MODE_SONDE ? "Radiosonde" : Tr.t("aucun");
+        return mode == MODE_SARSAT ? "SARSAT" : mode == MODE_SONDE ? "Radiosonde" : mode == MODE_METEO433 ? Tr.t("Météo 433") : Tr.t("aucun");
     }
 
     /** Appele pour chaque bloc PCM recu (le tableau peut etre reutilise par l'appelant). */
@@ -112,7 +116,11 @@ final class Decoders {
     void decodeFile(int mode, short[] pcm, int rate) {
         Thread t = new Thread(() -> {
             try {
-                if (mode == MODE_SARSAT) {
+                if (mode == MODE_METEO433) {
+                    List<Meteo433.Reading> rs = new Meteo433(rate).decode(pcm, pcm.length);
+                    listener.onLog(Tr.t("Fichier : ") + rs.size() + Tr.t(" mesure(s) de sonde météo 433"));
+                    for (Meteo433.Reading r : rs) onMeteo(r);
+                } else if (mode == MODE_SARSAT) {
                     List<Sarsat.Frame> frames = new Sarsat(rate, 1400).decode(pcm, pcm.length);
                     listener.onLog(Tr.t("Fichier : ") + frames.size() + Tr.t(" trame(s) SARSAT"));
                     for (Sarsat.Frame f : frames) onSarsat(f);
@@ -144,7 +152,8 @@ final class Decoders {
     private int bufMode = MODE_NONE;
     private Sarsat sarsat;
     private Sondes sondes;
-    private boolean sondeWavSaved;
+    private Meteo433 meteo;
+    private boolean sondeWavSaved, meteoWavSaved;
 
     private void workerLoop() {
         while (true) {
@@ -163,6 +172,7 @@ final class Decoders {
                     flush();
                     bufMode = c.mode;
                     if (c.mode == MODE_SONDE) sondeWavSaved = false;
+                    if (c.mode == MODE_METEO433) meteoWavSaved = false;
                 }
                 append(c.pcm);
                 int max = SAMPLE_RATE * (bufMode == MODE_SARSAT ? 5 : 6);
@@ -193,6 +203,18 @@ final class Decoders {
                     + (System.currentTimeMillis() - t0) + " ms, " + frames.size() + Tr.t(" trame(s)"));
             saveWav("sarsat", buf, n);
             for (Sarsat.Frame f : frames) onSarsat(f);
+        } else if (bufMode == MODE_METEO433) {
+            if (n < SAMPLE_RATE / 10) return;
+            if (meteo == null) meteo = new Meteo433(SAMPLE_RATE);
+            long t0 = System.currentTimeMillis();
+            List<Meteo433.Reading> rs = meteo.decode(buf, n);
+            listener.onLog(Tr.t("Météo 433 : salve de ") + (n * 1000 / SAMPLE_RATE) + Tr.t(" ms analysée en ")
+                    + (System.currentTimeMillis() - t0) + " ms, " + rs.size() + Tr.t(" mesure(s)"));
+            if (!meteoWavSaved) { // premiere salve gardee : utile pour regler le poste ou ajouter un capteur
+                saveWav("meteo433", buf, n);
+                meteoWavSaved = true;
+            }
+            for (Meteo433.Reading r : rs) onMeteo(r);
         } else if (bufMode == MODE_SONDE) {
             if (n < SAMPLE_RATE / 2) return;
             if (sondes == null) sondes = new Sondes(SAMPLE_RATE);
@@ -217,6 +239,20 @@ final class Decoders {
         int v = c == null ? 1 : c + 1;
         counts.put(key, v);
         return v;
+    }
+
+    private void onMeteo(Meteo433.Reading r) {
+        int count = bump("M" + r.key());
+        Detection d = new Detection();
+        d.kind = KIND_METEO433;
+        d.id = r.model + (r.id >= 0 ? " " + r.id : "") + (r.channel >= 0 ? " / " + Tr.t("canal ") + r.channel : "");
+        d.count = count;
+        d.title = d.id + (count > 1 ? " ×" + count : "");
+        d.text = r.text();
+        d.hasPos = false;
+        logCsv("METEO433", d.id, false, 0, 0, 0, 0, 0, 0, -1, Double.isNaN(r.tempC) ? null : r.tempC, d.text);
+        listener.onLog(Tr.t("Météo 433 ") + d.title + " | " + d.text);
+        listener.onDetection(d);
     }
 
     private void onSarsat(Sarsat.Frame f) {
@@ -257,17 +293,21 @@ final class Decoders {
         d.count = count;
         d.title = name + (count > 1 ? " ×" + count : "");
         StringBuilder text = new StringBuilder();
-        text.append(fmt(f.lat, 5)).append(", ").append(fmt(f.lon, 5)).append("  alt ").append(Math.round(f.alt)).append(" m");
-        text.append("\nVz ").append(fmt(f.vSpeed, 1)).append(" m/s  –  ").append(fmt(f.hSpeed * 3.6, 0)).append(" km/h cap ")
-                .append(Math.round(f.heading)).append("°");
+        if (f.noGps) {
+            text.append(Tr.t("Pas encore de position GPS (sonde au sol ou sans fix)"));
+        } else {
+            text.append(fmt(f.lat, 5)).append(", ").append(fmt(f.lon, 5)).append("  alt ").append(Math.round(f.alt)).append(" m");
+            text.append("\nVz ").append(fmt(f.vSpeed, 1)).append(" m/s  –  ").append(fmt(f.hSpeed * 3.6, 0)).append(" km/h cap ")
+                    .append(Math.round(f.heading)).append("°");
+        }
         if (f.sats > 0) text.append("  sats ").append(f.sats);
         if (f.tempC != null) text.append("\nT ").append(fmt(f.tempC, 1)).append(" °C");
         text.append("\n").append(utc(f.timeUtcMs)).append(" UTC");
         d.text = text.toString();
-        d.hasPos = true;
+        d.hasPos = !f.noGps;
         d.lat = f.lat;
         d.lon = f.lon;
-        logCsv(f.type, f.id, true, f.lat, f.lon, f.alt, f.hSpeed, f.vSpeed, f.heading, f.sats, f.tempC, utc(f.timeUtcMs));
+        logCsv(f.type, f.id, !f.noGps, f.lat, f.lon, f.alt, f.hSpeed, f.vSpeed, f.heading, f.sats, f.tempC, utc(f.timeUtcMs));
         listener.onLog(d.title + " | " + d.text.replace('\n', ' '));
         listener.onDetection(d);
     }

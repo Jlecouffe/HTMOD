@@ -18,6 +18,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 final class Radio {
@@ -49,8 +50,11 @@ final class Radio {
 
     static final class Device {
         final String mac, name;
-        Device(String mac, String name) { this.mac = mac; this.name = name; }
-        @Override public String toString() { return name + "  (" + mac + ")"; }
+        final boolean paired, ble;
+        Device(String mac, String name) { this(mac, name, true, false); }
+        Device(String mac, String name, boolean paired) { this(mac, name, paired, false); }
+        Device(String mac, String name, boolean paired, boolean ble) { this.mac = mac; this.name = name; this.paired = paired; this.ble = ble; }
+        @Override public String toString() { return name + "  (" + mac + ")" + (ble ? "  · BLE" : ""); }
     }
 
     private static final int GROUP_BASIC = 2;
@@ -60,7 +64,8 @@ final class Radio {
             CMD_READ_RF_CH = 13, CMD_GET_HT_STATUS = 20, CMD_FREQ_MODE_SET_PAR = 35, CMD_FREQ_MODE_GET_STATUS = 36,
             CMD_RX_DATA = 57, CMD_WRITE_RF_CH = 14, CMD_SET_REGION = 60, CMD_READ_REGION_NAME = 73, CMD_GET_VOLUME = 22, CMD_SET_VOLUME = 23;
     private static final int NOTIF_HT_STATUS_CHANGED = 1, NOTIF_DATA_RXD = 2, NOTIF_HT_CH_CHANGED = 5;
-    private static final int CMD_HT_SEND_DATA = 31, CMD_READ_BSS_SETTINGS = 33, CMD_GET_APRS_PATH = 72, CMD_GET_POSITION = 76;
+    private static final int CMD_HT_SEND_DATA = 31, CMD_READ_BSS_SETTINGS = 33, CMD_WRITE_BSS_SETTINGS = 34,
+            CMD_SET_APRS_PATH = 71, CMD_GET_APRS_PATH = 72, CMD_GET_POSITION = 76;
     private static final int NOTIF_BSS_SETTINGS_CHANGED = 11;
     private static final int CMD_WRITE_REGION_NAME = 59;
 
@@ -145,6 +150,49 @@ final class Radio {
         }
         p.waitFor();
         return out;
+    }
+
+    /** Recherche des postes Bluetooth a proximite (appaires ou non) via « btbridge scan ». */
+    static List<Device> scanDevices(File bridgeExe) throws IOException, InterruptedException {
+        Process p = new ProcessBuilder(bridgeExe.getAbsolutePath(), "scan").redirectErrorStream(true).start();
+        List<Device> out = new ArrayList<>();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                String[] f = line.split("\t", -1);
+                if (f.length >= 2 && f[0].length() == 17)
+                    out.add(new Device(f[0], f[1].trim(), f.length >= 3 && f[2].trim().equals("1")));
+            }
+        }
+        p.waitFor();
+        return out;
+    }
+
+    /** Scan BLE (~8 s) via « btbridge blescan » : postes BLE a proximite (RT-950/WX_UART2BLE et autres), non appaires. */
+    static List<Device> scanBleDevices(File bridgeExe) throws IOException, InterruptedException {
+        Process p = new ProcessBuilder(bridgeExe.getAbsolutePath(), "blescan").redirectErrorStream(true).start();
+        List<Device> out = new ArrayList<>();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                int t = line.indexOf('\t');
+                if (t == 17) out.add(new Device(line.substring(0, t), line.substring(t + 1).trim(), false, true));
+            }
+        }
+        p.waitFor();
+        return out;
+    }
+
+    /** Appaire un poste via « btbridge pair <mac> » ; renvoie la ligne d'etat (« OK... » ou « ECHEC: ... »). */
+    static String pairDevice(File bridgeExe, String mac) throws IOException, InterruptedException {
+        Process p = new ProcessBuilder(bridgeExe.getAbsolutePath(), "pair", mac).redirectErrorStream(true).start();
+        String result = "";
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) if (!line.trim().isEmpty()) result = line.trim();
+        }
+        p.waitFor();
+        return result;
     }
 
     boolean isRunning() { return running; }
@@ -387,6 +435,12 @@ final class Radio {
                 if (u8(cmd, 4) == 0) { aprsPath = ascii(cmd, 5, cmd.length - 5); listener.onAprsSettings(); }
                 break;
             case CMD_GET_POSITION: onPosition(cmd); break;
+            case CMD_WRITE_BSS_SETTINGS: onBssWritten(u8(cmd, 4)); break;
+            case CMD_SET_APRS_PATH:
+                if (u8(cmd, 4) == 0) listener.onLog(Tr.t("Chemin APRS enregistré dans le poste"));
+                else { aprsWriteMsg = Tr.t("Chemin APRS refusé par le poste (état ") + u8(cmd, 4) + ")"; listener.onLog(aprsWriteMsg); }
+                send(GROUP_BASIC, CMD_GET_APRS_PATH, null);
+                break;
             case CMD_HT_SEND_DATA: onTncSendAck(u8(cmd, 4) == 0); break;
             case CMD_FREQ_MODE_GET_STATUS:
                 if (cmd.length >= 9 && u8(cmd, 4) == 0)
@@ -812,6 +866,61 @@ final class Radio {
         send(GROUP_BASIC, CMD_GET_HT_STATUS, null);
     }
 
+    // ------------------------------------------------------------------ Bascule d'ecoute APRS / POCSAG
+
+    static boolean isAprsName(String n) { return n != null && n.toUpperCase(java.util.Locale.ROOT).contains("APRS"); }
+
+    static boolean isPocsagName(String n) {
+        String u = n == null ? "" : n.toUpperCase(java.util.Locale.ROOT);
+        return u.contains("POCSAG") || u.contains("DAPNET");
+    }
+
+    /** Premier canal du groupe courant nomme « APRS », -1 sinon. */
+    int findAprsChannel() {
+        for (int i = 0; i < channelCount(); i++) if (isAprsName(channelName(i))) return i;
+        return -1;
+    }
+
+    /**
+     * Canal POCSAG : canal nomme POCSAG / DAPNET, sinon le canal retenu (remembered, verifie par son nom),
+     * sinon le canal actuel du VFO A s'il n'est pas l'APRS ; -1 si aucun.
+     */
+    int findPocsagChannel(int remembered, String rememberedName) {
+        for (int i = 0; i < channelCount(); i++) if (isPocsagName(channelName(i))) return i;
+        if (remembered >= 0 && remembered < channelCount() && !isAprsName(channelName(remembered))
+                && channelName(remembered).equals(rememberedName == null ? "" : rememberedName)) return remembered;
+        int a = channelA;
+        if (a >= 0 && a < channelCount() && !isAprsName(channelName(a))) return a;
+        return -1;
+    }
+
+    /** Ecoute actuelle : 0 = APRS seul, 1 = POCSAG seul, -1 = autre (double veille, autre canal, accord libre). */
+    int listenMode(int pocsagCh) {
+        int a = channelA;
+        if (dualWatch != 0 || freqMode || a < 0) return -1;
+        if (isAprsName(channelName(a))) return 0;
+        if (a == pocsagCh || isPocsagName(channelName(a))) return 1;
+        return -1;
+    }
+
+    /**
+     * Ecoute d'un seul canal : canal ch sur le VFO A et double veille coupee, en une seule ecriture des
+     * reglages (deux ecritures successives partiraient des memes reglages et la seconde annulerait la premiere).
+     */
+    boolean listenOnly(int ch) {
+        byte[] raw = settingsRaw;
+        if (raw == null || raw.length < 15 || ch < 0 || ch > 255) return false;
+        if (freqMode) backToChannels();
+        byte[] data = java.util.Arrays.copyOfRange(raw, 5, raw.length);
+        data[0] = (byte) ((data[0] & 0x0F) | ((ch & 0x0F) << 4));
+        data[9] = (byte) ((data[9] & 0x0F) | (ch & 0xF0));
+        data[1] = (byte) (data[1] & ~0x30); // double veille coupee
+        listener.onLog(Tr.t("Écoute seule du canal ") + (ch + 1) + (channelName(ch).isEmpty() ? "" : " " + channelName(ch))
+                + Tr.t(" (VFO A, double veille coupée)"));
+        send(GROUP_BASIC, CMD_WRITE_SETTINGS, data);
+        return true;
+    }
+
     /**
      * Met le canal ch sur le VFO A (vfo 1) ou B (vfo 2) en reecrivant les reglages : canal A = octet 5
      * (poids forts) + octet 14 (poids forts), canal B = octet 5 (poids faibles) + octet 14 (poids faibles).
@@ -842,6 +951,8 @@ final class Radio {
         int maxFwdTimes, timeToLive, packetFormat, ssid, intervalS;
         boolean sendLocationOnPtt, sendIdOnPtt, shareLocation, sendVoltage, allowPositionCheck, smartBeacon;
         String callsign = "", symbol = "", beacon = "", pttIdInfo = "";
+        /** Structure brute lue (sans l'en-tete), reprise a l'ecriture pour conserver les champs non geres. */
+        byte[] raw;
 
         /** Indicatif complet (« F4ABC-9 »), vide si le poste n'en a pas. */
         String source() { return callsign.isEmpty() ? "" : ssid > 0 ? callsign + "-" + ssid : callsign; }
@@ -885,11 +996,76 @@ final class Radio {
         a.beacon = ascii(m, 25, 18);
         a.symbol = ascii(m, 43, 2);
         a.callsign = ascii(m, 45, 6).toUpperCase(java.util.Locale.ROOT);
+        a.raw = Arrays.copyOfRange(m, 5, m.length);
         bss = a;
         listener.onLog(Tr.t("Réglages APRS du poste : ") + (a.source().isEmpty() ? Tr.t("pas d'indicatif") : a.source()) + Tr.t(", symbole « ") + a.symbol
                 + Tr.t(" », intervalle ") + a.intervalS + Tr.t(" s, format ") + (a.packetFormat == 1 ? "APRS" : "BSS")
                 + (a.beacon.isEmpty() ? "" : Tr.t(", commentaire « ") + a.beacon + " »"));
         listener.onAprsSettings();
+    }
+
+    private volatile byte[] bssPending;
+    private volatile String aprsWriteMsg;
+
+    /** Dernier resultat d'ecriture des reglages APRS (null = rien en cours / pas d'erreur), remis a zero a la lecture. */
+    String takeAprsWriteMsg() { String m = aprsWriteMsg; aprsWriteMsg = null; return m; }
+
+    /**
+     * Ecrit les reglages APRS / BSS dans le poste (WRITE_BSS_SETTINGS) en repartant de la structure lue :
+     * les octets non geres (identifiant BSS...) sont conserves. Renvoie false si rien n'a encore ete lu.
+     */
+    boolean writeAprsSettings(AprsSettings a) {
+        AprsSettings cur = bss;
+        if (!running || cur == null || cur.raw == null || cur.raw.length < 46) return false;
+        byte[] p = cur.raw.clone();
+        p[0] = (byte) ((clamp(a.maxFwdTimes, 0, 15) << 4) | clamp(a.timeToLive, 0, 15));
+        int f = p[1] & 0x21;
+        if (a.sendLocationOnPtt) f |= 0x80;
+        if (a.sendIdOnPtt) f |= 0x40;
+        if (a.shareLocation) f |= 0x10;
+        if (a.sendVoltage) f |= 0x08;
+        if (a.packetFormat == 1) f |= 0x04;
+        if (a.allowPositionCheck) f |= 0x02;
+        p[1] = (byte) f;
+        p[2] = (byte) ((clamp(a.ssid, 0, 15) << 4) | (a.smartBeacon ? 0x08 : 0) | (p[2] & 0x07));
+        p[3] = (byte) clamp((a.intervalS + 5) / 10, 0, 255);
+        putAscii(p, 8, 12, a.pttIdInfo);
+        putAscii(p, 20, 18, a.beacon);
+        putAscii(p, 38, 2, a.symbol);
+        putAscii(p, 40, 6, a.callsign == null ? "" : a.callsign.toUpperCase(java.util.Locale.ROOT));
+        bssPending = p;
+        aprsWriteMsg = null;
+        send(GROUP_BASIC, CMD_WRITE_BSS_SETTINGS, p);
+        return true;
+    }
+
+    /** Ecrit le chemin APRS du poste (SET_APRS_PATH), ex. « WIDE1-1,WIDE2-1 ». */
+    boolean writeAprsPath(String path) {
+        if (!running) return false;
+        String s = path == null ? "" : path.trim().toUpperCase(java.util.Locale.ROOT);
+        send(GROUP_BASIC, CMD_SET_APRS_PATH, s.getBytes(StandardCharsets.US_ASCII));
+        return true;
+    }
+
+    private void onBssWritten(int state) {
+        byte[] p = bssPending;
+        if (state != 0 && p != null && p.length > 46) {
+            // certains logiciels de poste n'acceptent que la structure courte (46 octets) : nouvel essai
+            bssPending = Arrays.copyOf(p, 46);
+            send(GROUP_BASIC, CMD_WRITE_BSS_SETTINGS, bssPending);
+            return;
+        }
+        bssPending = null;
+        if (state == 0) listener.onLog(Tr.t("Réglages APRS enregistrés dans le poste"));
+        else { aprsWriteMsg = Tr.t("Réglages APRS refusés par le poste (état ") + state + ")"; listener.onLog(aprsWriteMsg); }
+        send(GROUP_BASIC, CMD_READ_BSS_SETTINGS, null);
+    }
+
+    private static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    private static void putAscii(byte[] p, int off, int len, String s) {
+        byte[] b = (s == null ? "" : s.trim()).getBytes(StandardCharsets.US_ASCII);
+        for (int i = 0; i < len; i++) p[off + i] = i < b.length ? b[i] : 0;
     }
 
     /** GET_POSITION : latitude / longitude sur 24 bits signes en 1/30000 de degre, etat 0 = GPS fixe. */

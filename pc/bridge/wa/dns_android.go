@@ -1,6 +1,6 @@
-//go:build android
+//go:build android || (linux && arm)
 
-// HTMOD Android : sans cgo, le resolveur Go interroge 127.0.0.1:53 (pas de /etc/resolv.conf sur Android),
+// HTMOD Android (arm64 : GOOS=android ; ARM 32 bits : GOOS=linux statique, meme regle) : sans cgo, le resolveur Go interroge 127.0.0.1:53 (pas de /etc/resolv.conf sur Android),
 // ou rien n'ecoute : aucun nom ne se resout. L'appli passe les serveurs DNS du reseau actif dans
 // HTMOD_DNS (separes par des virgules) ; repli sur des serveurs publics.
 package main

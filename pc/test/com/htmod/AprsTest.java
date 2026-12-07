@@ -34,6 +34,19 @@ final class AprsTest {
         Aprs.Report t = Aprs.parse("F5ZZZ-10", "APRS", "}F4ABC>APRS,TCPIP,F5ZZZ-10*:!4903.50N/00201.75E-Maison", 0);
         WinTest.check("trafic tiers : origine F4ABC", "F4ABC".equals(t.source) && t.hasPos && t.symCode == '-');
 
+        // --- Telemetrie (ON0ABT-2, exemple reel) : definitions puis decodage de la trame T#
+        Telemetry tlm = new Telemetry();
+        WinTest.check("ligne PARM reconnue comme définition", Telemetry.isDefinition("PARM.Vbat,RxPkt,TxPkt,Charge,Spare"));
+        tlm.define("ON0ABT-2", "PARM.Vbat,RxPkt,TxPkt,Charge,Spare");
+        tlm.define("ON0ABT-2", "UNIT.Volt,Pkt,Pkt,Pcnt,None");
+        tlm.define("ON0ABT-2", "EQNS.0,0.075,0,0,10,0,0,10,0,0,1,0,0,0,0");
+        String dec = tlm.decode("ON0ABT-2", "T#113,193,116,029,066,000,00000000");
+        WinTest.check("télémétrie décodée : " + dec, dec != null && dec.startsWith("n°113")
+                && dec.contains("Vbat 14.475 Volt") && dec.contains("RxPkt 1160 Pkt")
+                && dec.contains("TxPkt 290 Pkt") && dec.contains("Charge 66 Pcnt"));
+        WinTest.check("valeurs brutes nommées sans définition",
+                "n°007 · A1 193 · A2 116 · A3 29 · A4 66 · A5 0".equals(new Telemetry().decode("NOCALL", "T#007,193,116,029,066,000,00000000")));
+
         // --- Meteo : trame reelle (F8KHU-13, Marpent), exemples de la spec APRS 1.0.1 (chapitre 12)
         Aprs.Report w = Aprs.parse("F8KHU-13", "APRS",
                 "!5017.57N/00404.80E_030/000g000t035r000p000P000h36b10192L000 ARDUINO-METEO radio_club MARPENT", 0);

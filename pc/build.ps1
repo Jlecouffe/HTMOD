@@ -50,9 +50,9 @@ if (Test-Path $go) {
     Write-Host "Go absent ($go) : wabridge.exe non construit (envoi WhatsApp indisponible)" -ForegroundColor Yellow
 }
 
-# 2. Appli Java : sources Windows + decodeurs partages avec la version Android (mod\src).
-$shared = "Sarsat.java", "Sondes.java", "ReedSolomon.java" | ForEach-Object { "$b\mod\src\com\htmod\$_" }
-$src = @((Get-ChildItem "$w\src\com\htmod\*.java").FullName) + $shared
+# 2. Appli Java : sources Windows, decodeurs SARSAT / radiosondes compris (Sarsat, Sondes, ReedSolomon : copies du
+#    dossier mod\src de bsht, desormais maintenues ici et reprises par la version Android).
+$src = @((Get-ChildItem "$w\src\com\htmod\*.java").FullName)
 & javac -encoding UTF-8 --release 17 -Xlint:-options -d "$out\classes" $src
 if ($LASTEXITCODE -ne 0) { Fail "javac" }
 & jar --create --file "$out\stage\htmod.jar" --main-class com.htmod.App -C "$out\classes" . -C "$w\res" .

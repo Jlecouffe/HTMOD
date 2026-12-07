@@ -4,6 +4,8 @@
  * Calque SAT : position des satellites du catalogue (au-dessus de l'horizon : nom et empreinte),
  * trace au sol du satellite choisi, observateur ; un satellite touche ouvre sa fiche resumee.
  * Position du telephone (point bleu, cercle de precision) : carte centree dessus a l'ouverture, touche ◎.
+ * Station APRS touchee : trace de son chemin jusqu'a moi (par les relais dont la position est connue),
+ * distance, direction et longueur du parcours dans la fiche.
  */
 package com.htmod
 
@@ -45,6 +47,12 @@ class MapScreen(act: MainActivity) : Screen(act) {
         if (!showSats && sat != null) show(null)
         map?.invalidate()
     }
+    private var showCoverage = Prefs.getBoolean("map.coverage", false)
+    private val covKey = k.key(tr("COUV"), small = true) {
+        showCoverage = !showCoverage
+        Prefs.putBoolean("map.coverage", showCoverage)
+        map?.invalidate()
+    }
     private val openKey = k.key(tr("OUVRIR DANS UNE APPLI DE CARTES"), small = true) { if (sat != null) openSat() else openMaps() }
     private val meKeys = k.hbox()
     /** Centrage sur le telephone attendu (premiere position apres l'ouverture de la carte). */
@@ -59,7 +67,7 @@ class MapScreen(act: MainActivity) : Screen(act) {
         if (map == null) {
             val m = MapView(act, "map", e.map)
             m.onTap = { show(it) }
-            m.overlay = { g, mv -> if (showSats) drawSats(g, mv); drawPhone(g, mv) }
+            m.overlay = { g, mv -> if (showCoverage) drawCoverage(g, mv); if (showSats) drawSats(g, mv); drawRoute(g, mv); drawPhone(g, mv) }
             m.onTapPoint = { x, y -> tapSat(x, y) }
             map = m
             frame.addView(m, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -68,6 +76,7 @@ class MapScreen(act: MainActivity) : Screen(act) {
             keys.addView(topo, lp(WRAP, WRAP).apply { leftMargin = k.dp(6) })
             keys.addView(satKey, lp(WRAP, WRAP).apply { leftMargin = k.dp(6) })
             keys.addView(k.key(tr("TOUT"), small = true) { m.fitAll() }, lp(WRAP, WRAP).apply { leftMargin = k.dp(6) })
+            keys.addView(covKey, lp(WRAP, WRAP).apply { leftMargin = k.dp(6) })
             keys.addView(View(act), lp(0, 1, 1f))
             keys.addView(k.key("−", small = true) { m.zoomOut() }, lp(k.dp(46), WRAP))
             keys.addView(k.key("+", small = true) { m.zoomIn() }, lp(k.dp(46), WRAP).apply { leftMargin = k.dp(6) })
@@ -130,6 +139,70 @@ class MapScreen(act: MainActivity) : Screen(act) {
     }
 
 
+    // ------------------------------------------------------------------ Chemin station APRS -> moi
+
+    private val routeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    }
+    private val routeDot = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    /** Ma position : GPS du telephone, sinon GPS du poste, sinon position d'observation. */
+    private fun myPos(): DoubleArray? {
+        PhoneGps.fix?.let { return doubleArrayOf(it.lat, it.lon) }
+        val r = engine?.radio
+        if (r != null && r.gpsLocked() && !r.gpsLat().isNaN()) return doubleArrayOf(r.gpsLat(), r.gpsLon())
+        val lat = Prefs.get("obsLat", "").toDoubleOrNull()
+        val lon = Prefs.get("obsLon", "").toDoubleOrNull()
+        return if (lat != null && lon != null && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) doubleArrayOf(lat, lon) else null
+    }
+
+    /** Relais de la derniere trame et points station, relais (null = position inconnue), moi ; null si pas APRS. */
+    private fun route(m: MapStore.Marker): Pair<List<String>, List<DoubleArray?>>? {
+        if (m.kind != MapStore.KIND_APRS) return null
+        val me = myPos() ?: return null
+        val reps = Aprs.repeaters(Aprs.tnc2In(m.details))
+        val pts = ArrayList<DoubleArray?>()
+        pts.add(doubleArrayOf(m.lat, m.lon))
+        val store = engine?.map
+        for (c in reps) pts.add(store?.get("A:" + c)?.let { doubleArrayOf(it.lat, it.lon) })
+        pts.add(me)
+        return Pair(reps, pts)
+    }
+
+    /** Trait ambre station -> relais connus -> moi, relais marques et nommes. */
+    private fun drawRoute(g: Canvas, mv: MapView) {
+        val m = marker ?: return
+        if (info.visibility != View.VISIBLE) return
+        val (reps, pts) = route(m) ?: return
+        val path = Path()
+        var first = true
+        for (p in pts) {
+            if (p == null) continue
+            val c = mv.toScreen(p[0], p[1])
+            if (first) path.moveTo(c.x, c.y) else path.lineTo(c.x, c.y)
+            first = false
+        }
+        routeP.pathEffect = null
+        routeP.strokeWidth = act.dp(6).toFloat(); routeP.color = Col.alpha(Col.BG, 0x90)
+        g.drawPath(path, routeP)
+        routeP.strokeWidth = act.dp(3).toFloat(); routeP.color = Col.AMBER
+        routeP.pathEffect = DashPathEffect(floatArrayOf(act.dp(10).toFloat(), act.dp(6).toFloat()), 0f)
+        g.drawPath(path, routeP)
+        for (i in reps.indices) {
+            val p = pts[i + 1] ?: continue
+            val c = mv.toScreen(p[0], p[1])
+            routeDot.color = Col.BG
+            g.drawCircle(c.x, c.y, act.dp(7).toFloat(), routeDot)
+            routeDot.color = Col.AMBER
+            g.drawCircle(c.x, c.y, act.dp(5).toFloat(), routeDot)
+            val t = (i + 1).toString() + " " + reps[i]
+            val w = satLbl.measureText(t)
+            val bx = c.x + act.dp(9)
+            g.drawRoundRect(RectF(bx - act.dp(4), c.y - act.dp(10), bx + w + act.dp(4), c.y + act.dp(6)), act.dp(5).toFloat(), act.dp(5).toFloat(), satBox)
+            g.drawText(t, bx, c.y + act.dp(2), satLbl)
+        }
+    }
+
     /** Centre la carte sur une epingle (depuis APRS ou les decodages) et ouvre sa fiche. */
     fun focus(key: String) {
         onShow()
@@ -147,10 +220,129 @@ class MapScreen(act: MainActivity) : Screen(act) {
         infoTitle.text = m.title
         infoTitle.setTextColor(MapView.kindColor(m.kind))
         infoSub.text = m.subtitle + "  ·  " + SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date(m.time))
-        infoText.text = m.details
+        val rt = route(m)
+        infoText.text = if (rt == null) m.details else Aprs.routeText(rt.first, rt.second) + "\n" + m.details
         openKey.setLabel(tr("OUVRIR DANS UNE APPLI DE CARTES"))
         info.visibility = View.VISIBLE
     }
+
+    // ------------------------------------------------------------------ Calque couverture APRS
+
+    private val covFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val covLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val covDot = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val covLbl = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = act.dp(11).toFloat(); typeface = MONO; color = Col.TEXT2 }
+    private val covSpan = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = act.dp(11).toFloat(); typeface = BOLD; color = Col.AMBER }
+
+    /** Relie les stations APRS les plus eloignees (enveloppe convexe) et affiche la portee maximale. */
+    private fun drawCoverage(g: Canvas, mv: MapView) {
+        val e = engine ?: return
+        val pts = e.map.all().filter { it.kind == MapStore.KIND_APRS }.map { doubleArrayOf(it.lat, it.lon) }
+        if (pts.size < 2) { covLegend(g, mv, pts.size, 0.0, 0.0); return }
+        val sp = pts.map { mv.toScreen(it[0], it[1]) }
+        val hull = hullIndices(sp)
+        val path = Path()
+        for ((i, idx) in hull.withIndex()) {
+            val c = sp[idx]
+            if (i == 0) path.moveTo(c.x, c.y) else path.lineTo(c.x, c.y)
+        }
+        if (hull.size >= 3) path.close()
+        val line = if (mv.night) 0xFF5ADCFF.toInt() else 0xFF0082BE.toInt()
+        if (hull.size >= 3) { covFill.color = Col.alpha(line, 0x2D); g.drawPath(path, covFill) }
+        covLine.color = Col.alpha(line, 0xE6)
+        covLine.strokeWidth = act.dp(2).toFloat()
+        covLine.pathEffect = DashPathEffect(floatArrayOf(act.dp(10).toFloat(), act.dp(6).toFloat()), 0f)
+        g.drawPath(path, covLine)
+        covLine.pathEffect = null
+        for (idx in hull) {
+            val c = sp[idx]
+            covDot.color = Col.BG; g.drawCircle(c.x, c.y, act.dp(5).toFloat(), covDot)
+            covDot.color = line; g.drawCircle(c.x, c.y, act.dp(3).toFloat(), covDot)
+        }
+        var maxKm = 0.0; var a = -1; var b = -1
+        for (i in hull.indices) for (j in i + 1 until hull.size) {
+            val pi = pts[hull[i]]; val pj = pts[hull[j]]
+            val d = km(pi[0], pi[1], pj[0], pj[1])
+            if (d > maxKm) { maxKm = d; a = hull[i]; b = hull[j] }
+        }
+        if (a >= 0) {
+            val ca = sp[a]; val cb = sp[b]
+            covLine.color = Col.alpha(Col.BG, 0x96); covLine.strokeWidth = act.dp(5).toFloat()
+            g.drawLine(ca.x, ca.y, cb.x, cb.y, covLine)
+            covLine.color = Col.AMBER; covLine.strokeWidth = act.dp(2.5f).toFloat()
+            g.drawLine(ca.x, ca.y, cb.x, cb.y, covLine)
+            val t = String.format(Locale.ROOT, "%.0f km", maxKm)
+            val mx = (ca.x + cb.x) / 2; val my = (ca.y + cb.y) / 2
+            val tw = covSpan.measureText(t)
+            g.drawRoundRect(RectF(mx - tw / 2 - act.dp(5), my - act.dp(10), mx + tw / 2 + act.dp(5), my + act.dp(6)), act.dp(5).toFloat(), act.dp(5).toFloat(), satBox)
+            g.drawText(t, mx - tw / 2, my + act.dp(3), covSpan)
+        }
+        covLegend(g, mv, pts.size, maxKm, areaKm2(pts, hull))
+    }
+
+    private fun covLegend(g: Canvas, mv: MapView, n: Int, maxKm: Double, area: Double) {
+        val s = if (n < 2) tr("COUVERTURE APRS · 2 stations minimum")
+            else String.format(Locale.ROOT, tr("COUVERTURE · %d stations · max %.0f km · ~%s km²"), n, maxKm, group(area))
+        val tw = covLbl.measureText(s)
+        val x = (mv.width - tw) / 2f
+        val y = mv.height - act.dp(46).toFloat()
+        g.drawRoundRect(RectF(x - act.dp(10), y, x + tw + act.dp(10), y + act.dp(22)), act.dp(10).toFloat(), act.dp(10).toFloat(), satBox)
+        g.drawText(s, x, y + act.dp(15), covLbl)
+    }
+
+    /** Surface de l'enveloppe en km2 (projection equirectangulaire autour de la latitude moyenne). */
+    private fun areaKm2(pts: List<DoubleArray>, hull: IntArray): Double {
+        if (hull.size < 3) return 0.0
+        var lat0 = 0.0
+        for (idx in hull) lat0 += pts[idx][0]
+        lat0 /= hull.size
+        val kx = 111.320 * Math.cos(Math.toRadians(lat0)); val ky = 110.574
+        var area = 0.0
+        for (i in hull.indices) {
+            val p1 = pts[hull[i]]; val p2 = pts[hull[(i + 1) % hull.size]]
+            area += (p1[1] * kx) * (p2[0] * ky) - (p2[1] * kx) * (p1[0] * ky)
+        }
+        return Math.abs(area) / 2
+    }
+
+    private fun group(v: Double): String {
+        val s = Math.round(v).toString()
+        val b = StringBuilder()
+        for (i in s.indices) { if (i > 0 && (s.length - i) % 3 == 0) b.append(' '); b.append(s[i]) }
+        return b.toString()
+    }
+
+    /** Distance orthodromique (km). */
+    private fun km(la1: Double, lo1: Double, la2: Double, lo2: Double): Double {
+        val R = 6371.0088
+        val dla = Math.toRadians(la2 - la1); val dlo = Math.toRadians(lo2 - lo1)
+        val s = Math.sin(dla / 2) * Math.sin(dla / 2) +
+            Math.cos(Math.toRadians(la1)) * Math.cos(Math.toRadians(la2)) * Math.sin(dlo / 2) * Math.sin(dlo / 2)
+        return 2 * R * Math.asin(Math.min(1.0, Math.sqrt(s)))
+    }
+
+    /** Enveloppe convexe (chaine monotone d'Andrew) ; indices dans l'ordre du contour. */
+    private fun hullIndices(p: List<android.graphics.PointF>): IntArray {
+        val n = p.size
+        val idx = (0 until n).sortedWith(compareBy({ p[it].x }, { p[it].y }))
+        val h = IntArray(2 * n)
+        var k = 0
+        for (ii in 0 until n) {
+            val i = idx[ii]
+            while (k >= 2 && cross(p[h[k - 2]], p[h[k - 1]], p[i]) <= 0) k--
+            h[k++] = i
+        }
+        val lower = k + 1
+        for (ii in n - 2 downTo 0) {
+            val i = idx[ii]
+            while (k >= lower && cross(p[h[k - 2]], p[h[k - 1]], p[i]) <= 0) k--
+            h[k++] = i
+        }
+        return h.copyOf(Math.max(1, k - 1))
+    }
+
+    private fun cross(o: android.graphics.PointF, a: android.graphics.PointF, b: android.graphics.PointF) =
+        (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
 
     // ------------------------------------------------------------------ Calque satellites
 
@@ -296,6 +488,7 @@ class MapScreen(act: MainActivity) : Screen(act) {
         night.setSel(m.night)
         topo.setSel(m.topo)
         satKey.setSel(showSats)
+        covKey.setSel(showCoverage)
         if (showSats && System.currentTimeMillis() - satDrawn > 2000) { // positions recalculees toutes les 2 s
             satDrawn = System.currentTimeMillis()
             m.invalidate()
@@ -304,6 +497,7 @@ class MapScreen(act: MainActivity) : Screen(act) {
         if (PhoneGps.version != gpsVersion) {
             gpsVersion = PhoneGps.version
             if (pendingCenter && !m.userMoved && PhoneGps.fix != null && m.width > 0) centerOnPhone(false)
+            marker?.let { mk -> if (info.visibility == View.VISIBLE) show(mk) } // distance jusqu'a moi
             m.invalidate()
         }
         counters.text = "APRS " + e.map.count(MapStore.KIND_APRS) + "  ·  " + tr("SONDES ") + e.map.count(MapStore.KIND_SONDE) +

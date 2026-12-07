@@ -325,7 +325,7 @@ final class PocsagPanel extends JPanel {
     }
 
     static boolean amateur(long hz) {
-        return (hz >= 144_000_000 && hz <= 146_000_000) || (hz >= 430_000_000 && hz <= 440_000_000);
+        return (hz >= 144_000_000 && hz <= 146_000_000) || (hz >= 430_000_000 && hz <= 470_000_000);
     }
 
     // ------------------------------------------------------------------ Emission

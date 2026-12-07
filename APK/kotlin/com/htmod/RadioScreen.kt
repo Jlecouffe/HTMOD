@@ -27,6 +27,7 @@ class RadioScreen(act: MainActivity) : Screen(act) {
     private val vfoB = k.text("–", 18f, Col.TEXT, bold = true)
     private val freqB = k.text(" ", 12.5f, Col.MUTED, mono = true)
     private val dualChip = k.chip()
+    private val listenSel: Choice = k.choice(listOf("APRS", "POCSAG"), -1) { i -> k.err(HtService.engine?.vfo?.switchListen(i)); listenSel.set(HtService.engine?.vfo?.listenMode() ?: -1) }
     private val dual = k.choice(listOf(tr("DOUBLE VEILLE"), tr("UN SEUL VFO")), -1) { i -> k.err(HtService.engine?.vfo?.setDual(i == 0)) }
     private val vol = k.text("–", 24f, Col.TEXT, bold = true)
     private val sq = k.text("–", 24f, Col.TEXT, bold = true)
@@ -60,6 +61,8 @@ class RadioScreen(act: MainActivity) : Screen(act) {
             addView(k.label(tr("Canal en réception")))
             addView(channel)
             addView(mode, lp(WRAP, WRAP).apply { topMargin = k.dp(4); bottomMargin = k.dp(10) })
+            addView(k.label(tr("Écouter seulement")), lp().apply { bottomMargin = k.dp(6) })
+            addView(listenSel, lp().apply { bottomMargin = k.dp(12) })
             addView(k.label(tr("Décodage SARSAT / sondes")), lp().apply { bottomMargin = k.dp(6) })
             addView(forced)
         })
@@ -159,6 +162,7 @@ class RadioScreen(act: MainActivity) : Screen(act) {
         val (mt, mc) = e.mode()
         mode.set(mt, mc)
         forced.set(e.forcedMode)
+        listenSel.set(e.vfo.listenMode())
         val v = e.vfo
         val a = if (on) r.channelA() else -1
         val b = if (on) r.channelB() else -1

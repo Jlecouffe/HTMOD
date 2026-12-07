@@ -78,6 +78,19 @@ final class KissPanel extends JPanel implements KissTnc.Listener {
     int baud() { return prefs.getInt("kissBaud", 9600); }
     KissTnc tnc() { return tnc; }
 
+    /** Ouvre un port COM precis (profil de connexion) ; renvoie un message d'erreur ou null. */
+    String connect(String port) {
+        if (port == null || port.isEmpty()) return connect();
+        prefs.put("kissPort", port);
+        try {
+            tnc.connect(port, baud());
+            active = true;
+            return null;
+        } catch (Exception e) {
+            return Tr.t("Ouverture impossible : ") + e.getMessage();
+        }
+    }
+
     /** Ouvre le port choisi ; renvoie un message d'erreur ou null. */
     String connect() {
         String p = (String) portBox.getSelectedItem();

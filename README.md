@@ -6,8 +6,8 @@ Le dépôt contient deux applications :
 
 | Dossier | Application | Version | Téléchargement |
 |---|---|---|---|
-| [`pc`](pc) | **HTMod pour Windows** (10 / 11) | 1.6 | [`pc/HTMod-Setup.exe`](pc/HTMod-Setup.exe) ou les [Releases](https://github.com/Jlecouffe/HTMOD/releases/latest) |
-| [`APK`](APK) | **HTMod pour Android** (8.0 et plus) | 3.0 | [`APK/HTMod-Android-3.0.apk`](APK/HTMod-Android-3.0.apk) |
+| [`pc`](pc) | **HTMod pour Windows** (10 / 11) | 5.1 | [`pc/HTMod-Setup.exe`](pc/HTMod-Setup.exe) ou les [Releases](https://github.com/Jlecouffe/HTMOD/releases/latest) |
+| [`APK`](APK) | **HTMod pour Android** (8.0 et plus) | 5.1 | [`APK/HTMod-Android-5.1.apk`](APK/HTMod-Android-5.1.apk) |
 
 Chaque dossier a son propre mode d'emploi : [pc/README.md](pc/README.md) et [APK/README.md](APK/README.md).
 

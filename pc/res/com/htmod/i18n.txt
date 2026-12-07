@@ -1210,3 +1210,84 @@ micro indisponible (autorisation ?) | microphone unavailable (permission?) | mic
 micro non autorisé | microphone not allowed | microfono non autorizzato
 Autorisez le micro pour HTMod | Allow the microphone for HTMod | Consenti il microfono per HTMod
 Az %.1f°  ·  Él %.1f°  ·  %.0f km\nAlt %.0f km  ·  %.3f, %.3f | Az %.1f°  ·  El %.1f°  ·  %.0f km\nAlt %.0f km  ·  %.3f, %.3f | Az %.1f°  ·  El %.1f°  ·  %.0f km\nAlt %.0f km  ·  %.3f, %.3f
+18 caractères max. | 18 characters max. | Massimo 18 caratteri.
+secondes | seconds | secondi
+Balise de position du poste (partage de position) | Radio position beacon (location sharing) | Beacon di posizione della radio (condivisione posizione)
+SmartBeacon (intervalle selon la vitesse) | SmartBeacon (interval based on speed) | SmartBeacon (intervallo in base alla velocità)
+Envoyer la position au relâchement du PTT | Send position when PTT is released | Invia la posizione al rilascio del PTT
+Envoyer le texte d'identification au relâchement du PTT | Send ID text when PTT is released | Invia il testo di identificazione al rilascio del PTT
+12 caractères max. | 12 characters max. | Massimo 12 caratteri.
+Joindre la tension de la batterie | Include battery voltage | Includi la tensione della batteria
+Autoriser la demande de position à distance | Allow remote position requests | Consenti richieste di posizione remote
+CHOISIR | CHOOSE | SCEGLI
+Symbole (table + code) | Symbol (table + code) | Simbolo (tabella + codice)
+Commentaire de balise | Beacon comment | Commento del beacon
+Chemin (relais) | Path (digipeaters) | Percorso (digipeater)
+SSID courants : 0 station fixe, 7 portatif, 9 véhicule. Chemin habituel : WIDE1-1,WIDE2-1 (vide = défaut). | Common SSIDs: 0 fixed station, 7 handheld, 9 vehicle. Usual path: WIDE1-1,WIDE2-1 (empty = default). | SSID comuni: 0 stazione fissa, 7 portatile, 9 veicolo. Percorso abituale: WIDE1-1,WIDE2-1 (vuoto = predefinito).
+Balise | Beacon | Beacon
+Intervalle (secondes, par pas de 10) | Interval (seconds, in steps of 10) | Intervallo (secondi, a passi di 10)
+Format des trames du poste | Radio frame format | Formato dei pacchetti della radio
+Texte d'identification | ID text | Testo di identificazione
+Avancé | Advanced | Avanzate
+Relais max. | Max. hops | Salti max.
+Durée de vie | Time to live | Durata di vita
+ANNULER LES MODIFICATIONS | DISCARD CHANGES | ANNULLA LE MODIFICHE
+Les réglages sont écrits dans la mémoire du poste, puis relus pour vérification. | Settings are written to the radio's memory, then read back to check them. | Le impostazioni vengono scritte nella memoria della radio, poi rilette per verifica.
+2 caractères : table puis code | 2 characters: table then code | 2 caratteri: tabella poi codice
+: valeur entre | : value between | : valore tra
+et | and | e
+Indicatif : 6 lettres ou chiffres au plus, sans le SSID. | Callsign: 6 letters or digits at most, without the SSID. | Nominativo: al massimo 6 lettere o cifre, senza SSID.
+Symbole : 2 caractères (table puis code), ex. /[ ou />. | Symbol: 2 characters (table then code), e.g. /[ or />. | Simbolo: 2 caratteri (tabella poi codice), es. /[ o />.
+Chemin : relais séparés par des virgules, ex. WIDE1-1,WIDE2-1. | Path: digipeaters separated by commas, e.g. WIDE1-1,WIDE2-1. | Percorso: digipeater separati da virgole, es. WIDE1-1,WIDE2-1.
+Enregistrer dans le poste ? | Save to the radio? | Salvare nella radio?
+(pas d'indicatif) | (no callsign) | (nessun nominativo)
+Enregistrement dans le poste… | Saving to the radio… | Salvataggio nella radio…
+Réglages enregistrés et relus dans le poste. | Settings saved and read back from the radio. | Impostazioni salvate e rilette dalla radio.
+Modifications non enregistrées. | Unsaved changes. | Modifiche non salvate.
+Réglages lus dans le poste. | Settings read from the radio. | Impostazioni lette dalla radio.
+APRS : enregistrement des réglages dans le poste ( | APRS: saving settings to the radio ( | APRS: salvataggio impostazioni nella radio (
+Chemin APRS enregistré dans le poste | APRS path saved to the radio | Percorso APRS salvato nella radio
+Chemin APRS refusé par le poste (état | APRS path rejected by the radio (state | Percorso APRS rifiutato dalla radio (stato
+Réglages APRS enregistrés dans le poste | APRS settings saved to the radio | Impostazioni APRS salvate nella radio
+Réglages APRS refusés par le poste (état | APRS settings rejected by the radio (state | Impostazioni APRS rifiutate dalla radio (stato
+MODIFIER LES RÉGLAGES | EDIT SETTINGS | MODIFICA IMPOSTAZIONI
+Indicatif, symbole, chemin, commentaire et balise se règlent avec MODIFIER LES RÉGLAGES. Réservé aux radioamateurs.</body></html> | Callsign, symbol, path, comment and beacon are set with EDIT SETTINGS. For radio amateurs only.</body></html> | Nominativo, simbolo, percorso, commento e beacon si impostano con MODIFICA IMPOSTAZIONI. Riservato ai radioamatori.</body></html>
+Jusqu'à moi : | Distance to me: | Fino a me:
+· direction | · bearing | · direzione
+Reçue en direct (sans relais) | Heard direct (no digipeater) | Ricevuta in diretta (senza digipeater)
+Reçue par | Heard via | Ricevuta tramite
+moi | me | io
+Parcours : | Path length: | Percorso:
+(position inconnue : | (position unknown: | (posizione sconosciuta:
+relais sans indicatif | digipeater without callsign | digipeater senza nominativo
+Écoute seule du canal | Listening only to channel | Ascolto solo del canale
+(VFO A, double veille coupée) | (VFO A, dual watch off) | (VFO A, doppio ascolto disattivato)
+Écouter seulement le canal APRS (coupe le POCSAG et la double veille) | Listen only to the APRS channel (turns off POCSAG and dual watch) | Ascolta solo il canale APRS (disattiva POCSAG e doppio ascolto)
+Écouter seulement le canal POCSAG (coupe l'APRS et la double veille) | Listen only to the POCSAG channel (turns off APRS and dual watch) | Ascolta solo il canale POCSAG (disattiva APRS e doppio ascolto)
+Aucun canal nommé « APRS » dans le groupe actuel du poste. | No channel named "APRS" in the radio's current group. | Nessun canale chiamato «APRS» nel gruppo attuale della radio.
+Aucun canal POCSAG connu : nommez un canal « POCSAG » dans le poste, ou mettez une fois le VFO A sur votre canal POCSAG. | No known POCSAG channel: name a channel "POCSAG" in the radio, or put VFO A on your POCSAG channel once. | Nessun canale POCSAG noto: chiama un canale «POCSAG» nella radio, oppure metti una volta il VFO A sul tuo canale POCSAG.
+Écouter seulement | Listen only to | Ascolta solo
+Pas encore de position GPS (sonde au sol ou sans fix) | No GPS position yet (sonde on the ground or no fix) | Ancora nessuna posizione GPS (sonda a terra o senza fix)
+pile faible | low battery | batteria scarica
+vent %.1f km/h | wind %.1f km/h | vento %.1f km/h
+pluie %.1f mm | rain %.1f mm | pioggia %.1f mm
+Météo 433 | Weather 433 | Meteo 433
+mesure(s) de sonde météo 433 | 433 weather sensor reading(s) | misura/e di sensore meteo 433
+Météo 433 : salve de | Weather 433: burst of | Meteo 433: raffica di
+mesure(s) | reading(s) | misura/e
+Décoder un WAV sonde météo 433… | Decode a 433 weather sensor WAV… | Decodifica un WAV di sensore meteo 433…
+DÉCODAGE SONDES MÉTÉO 433 MHz | DECODING 433 MHz WEATHER SENSORS | DECODIFICA SENSORI METEO 433 MHz
+Sonde météo domestique | Home weather sensor | Sensore meteo domestico
+Capteurs de température 433 MHz : Oregon, Hideki, Nexus, LaCrosse… | 433 MHz temperature sensors: Oregon, Hideki, Nexus, LaCrosse… | Sensori di temperatura 433 MHz: Oregon, Hideki, Nexus, LaCrosse…
+Aucun capteur reçu pour l'instant. | No sensor received yet. | Nessun sensore ricevuto per ora.
+Réglage du poste | Radio setup | Impostazione della radio
+1. Mettez le poste en AM sur la fréquence du capteur (433,92 MHz en général) et nommez le canal « 433 » ou « Météo » : le décodage démarre tout seul. | 1. Set the radio to AM on the sensor frequency (usually 433.92 MHz) and name the channel "433" or "Météo": decoding starts by itself. | 1. Metti la radio in AM sulla frequenza del sensore (di solito 433,92 MHz) e chiama il canale «433» o «Météo»: la decodifica parte da sola.
+2. Les capteurs dérivent souvent de 20 à 100 kHz : repérez leur salve avec le BANDSCOPE et réglez le canal sur cette fréquence. | 2. Sensors often drift by 20 to 100 kHz: find their burst with the BANDSCOPE and set the channel to that frequency. | 2. I sensori spesso derivano di 20-100 kHz: individua la loro raffica con il BANDSCOPE e imposta il canale su quella frequenza.
+3. Squelch au plus bas : un capteur émet une courte salve toutes les 30 à 60 secondes. | 3. Squelch at minimum: a sensor sends a short burst every 30 to 60 seconds. | 3. Squelch al minimo: un sensore trasmette una breve raffica ogni 30-60 secondi.
+Capteurs reconnus : Oregon Scientific, Hideki / TFA / Cresta, Nexus, Rubicson, Solight, Prologue, ThermoPro, inFactory, Esperanza, Auriol, Alecto, Fine Offset / Telldus, LaCrosse TX141, Ambient F007TH. Les capteurs à modulation FSK ne sont pas reçus en AM. | Recognised sensors: Oregon Scientific, Hideki / TFA / Cresta, Nexus, Rubicson, Solight, Prologue, ThermoPro, inFactory, Esperanza, Auriol, Alecto, Fine Offset / Telldus, LaCrosse TX141, Ambient F007TH. FSK sensors cannot be received in AM. | Sensori riconosciuti: Oregon Scientific, Hideki / TFA / Cresta, Nexus, Rubicson, Solight, Prologue, ThermoPro, inFactory, Esperanza, Auriol, Alecto, Fine Offset / Telldus, LaCrosse TX141, Ambient F007TH. I sensori FSK non si ricevono in AM.
+Sonde météo 433 | 433 weather sensor | Sensore meteo 433
+MÉTÉO 433 | WEATHER 433 | METEO 433
+SONDES MÉTÉO DOMESTIQUES 433 MHz | 433 MHz HOME WEATHER SENSORS | SENSORI METEO DOMESTICI 433 MHz
+RÉGLAGE DU POSTE | RADIO SETUP | IMPOSTAZIONE DELLA RADIO
+MODE FORCÉ ACTIF : REMETTEZ AUTO | FORCED MODE ON: SWITCH BACK TO AUTO | MODALITÀ FORZATA ATTIVA: RIMETTI AUTO
+EN ATTENTE D'UN CANAL « 433 » OU « MÉTÉO » | WAITING FOR A "433" OR "MÉTÉO" CHANNEL | IN ATTESA DI UN CANALE «433» O «MÉTÉO»

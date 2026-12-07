@@ -6,7 +6,7 @@ Appli native pour téléphone Android (8.0 et plus), pour les talkies-walkies Bl
 
 ## Installation
 
-1. Téléchargez [`HTMod-Android-3.0.apk`](HTMod-Android-3.0.apk) sur le téléphone. Son empreinte SHA-256 est dans `HTMod-Android-3.0.apk.sha256`.
+1. Téléchargez [`HTMod-Android-5.1.apk`](HTMod-Android-5.1.apk) sur le téléphone. Son empreinte SHA-256 est dans `HTMod-Android-5.1.apk.sha256`.
 2. Ouvrez-le et autorisez l'installation d'applis de cette source.
 3. Au premier lancement, choisissez la langue (français, anglais, italien), puis acceptez les autorisations : **Appareils à proximité** (Bluetooth), **Notifications**, **Micro** (émission vocale) et **Position** (carte, satellites, APRS).
 4. Appairez le poste dans les réglages Bluetooth du téléphone, puis onglet **RADIO** › choisissez le poste › **SE CONNECTER**.
@@ -18,7 +18,7 @@ Le poste n'accepte qu'une liaison : fermez l'appli du constructeur et HTMod sur 
 - **RADIO** : liaison Bluetooth persistante (reconnexion automatique), VFO A / B, volume, squelch, son du poste sur le haut-parleur du téléphone, PTT avec le micro du téléphone.
 - **POCSAG** : décodage permanent 512 / 1200 / 2400 bauds, alerte à chaque message, fiche du message, émission POCSAG.
 - **CARTE** : stations APRS, radiosondes, balises SARSAT et satellites sur OpenStreetMap ou OpenTopoMap ; position du téléphone (point bleu), carte centrée dessus à l'ouverture, touche ◎.
-- **APRS** : trafic reçu, balise de position (GPS du poste, sinon GPS du téléphone), émission de trames.
+- **APRS** : trafic reçu, balise de position (GPS du poste, sinon GPS du téléphone), émission de trames ; onglet **RÉGLAGES** pour modifier tous les réglages APRS du poste (indicatif, SSID, symbole, commentaire, chemin, intervalle, SmartBeacon, format, envoi au PTT, tension, relais, durée de vie), écrits dans le poste puis relus.
 - **PLUS** :
   - canaux et fréquence (lecture, modification, accord libre) ;
   - décodages SARSAT 406 MHz et radiosondes ;

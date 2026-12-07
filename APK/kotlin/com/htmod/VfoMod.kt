@@ -96,6 +96,34 @@ class VfoMod(private val host: Engine) {
         return null
     }
 
+    /** Bascule APRS (0) / POCSAG (1) : ecoute du seul canal choisi sur le VFO A, double veille coupee. */
+    fun switchListen(i: Int): String? {
+        val r = host.radio
+        if (!r.isRunning) return tr("Connectez d'abord le poste.")
+        val cur = r.channelA()
+        val ch: Int
+        if (i == 0) {
+            ch = r.findAprsChannel()
+            if (ch < 0) return tr("Aucun canal nommé « APRS » dans le groupe actuel du poste.")
+            if (cur >= 0 && cur != ch && !Radio.isAprsName(r.channelName(cur))) rememberPocsag(cur) // pour revenir
+        } else {
+            ch = r.findPocsagChannel(Prefs.getInt("pocsagCh", -1), Prefs.get("pocsagChName", ""))
+            if (ch < 0) return tr("Aucun canal POCSAG connu : nommez un canal « POCSAG » dans le poste, ou mettez une fois le VFO A sur votre canal POCSAG.")
+            rememberPocsag(ch)
+        }
+        host.stopSweep()
+        if (!r.listenOnly(ch)) return tr("Réglages du poste pas encore lus.")
+        return null
+    }
+
+    private fun rememberPocsag(ch: Int) {
+        Prefs.putInt("pocsagCh", ch)
+        Prefs.put("pocsagChName", host.radio.channelName(ch))
+    }
+
+    /** 0 = APRS seul, 1 = POCSAG seul, -1 = autre. */
+    fun listenMode(): Int = host.radio.let { if (it.isRunning) it.listenMode(Prefs.getInt("pocsagCh", -1)) else -1 }
+
     fun volume(d: Int) { val r = host.radio; if (r.isRunning && r.volume() >= 0) r.setVolume(r.volume() + d) }
 
     fun squelch(d: Int) { val r = host.radio; if (r.isRunning && r.squelch() >= 0) r.setSquelch(r.squelch() + d) }

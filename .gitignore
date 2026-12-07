@@ -7,3 +7,5 @@ APK/build/
 APK/keystore/
 # version free de l'APK : cles d'activation privees (jamais dans le depot public)
 free/
+# version free de test (dossier test a la racine) : cles d'activation privees, jamais dans le depot
+/test/

@@ -1,4 +1,4 @@
-# HTMod pour Windows
+﻿# HTMod pour Windows
 
 Application Windows pour les talkies-walkies Bluetooth de la famille **Benshi**, testée sur le **Radtel RT-660** (firmware 147). Le même protocole est utilisé par les VR-N76, UV-PRO et GA-5WB, qui ne sont pas encore testés.
 
@@ -46,6 +46,28 @@ HTMod se souvient du poste choisi. Si la liaison se coupe, il réessaie toutes l
 - Le **JOURNAL** détaille chaque étape : « connected 0 gaia » pour les commandes, « connected 1 » pour l'audio.
 
 ## Fonctions
+
+### RD-55 Pro / RT-950 Pro (firmware Sarsat)
+
+Dans la carte **RADIO**, le bouton **RT-950** (à côté de BLUETOOTH et PORT COM) se connecte à un
+Baofeng RD-55 Pro ou un Radtel RT-950 Pro sous firmware Sarsat, par son module Bluetooth basse
+consommation `WX_UART2BLE` (sur le poste : **Service › BT › ON** ; pas d'appairage Windows, le
+module est trouvé par son annonce). Quand ce poste est choisi, HTMod ne montre que ses catégories,
+les mêmes que son appli Android : **ÉTAT** (fréquence, dBm, mode, journal), **ÉCRAN** (les trois
+VFO du RT-950, choix du VFO, télécommande de mode et de fréquence), **DÉCODEURS** (le miroir du
+journal des décodeurs du poste, filtrable par catégorie : SARSAT, APRS, POCSAG, sondes, SSTV, ISM,
+Marine, ACARS), **APRS** (messages avec ack, report 121,5 / balise 406, stations entendues,
+trafic), **POCSAG** (le tableau des messages POCSAG / FLEX décodés par le poste, comme l'onglet
+POCSAG du mode normal), **CARTE** (la carte commune de l'appli, avec toutes ses options — COUV,
+VENT, TOPO, NUIT… ; les points GPS entendus par le poste — stations APRS, balises SARSAT, sondes,
+navires AIS — s'y posent en ambre, à côté de ceux du RT-660 qui gardent leurs couleurs par type ;
+les touches **RT-660** et **RT-950** cochent chaque radio, et la couverture APRS est tracée par
+radio, dans la couleur de ses épingles), **SSTV** (l'image que
+le poste reçoit, tirée ligne à ligne, et l'émission de la photo stockée), **PHOTO** (envoi d'une
+photo dans le poste pour la SSTV) et **CANAUX** (lire, créer, modifier, supprimer les canaux
+mémoire). Tout le décodage reste dans le poste : HTMod le reflète et le pilote (protocole
+`btlink` du firmware, le lien passe à 115200 bauds sur le RT-950). Un seul appareil à la fois :
+coupez l'appli du téléphone avant de vous connecter.
 
 ### Carte
 Carte OpenStreetMap avec mode **NUIT**, fond **TOPO** et **VENT** animé (Open-Meteo, 10 m). Elle affiche les stations APRS, balises SARSAT et radiosondes, avec leur trace et une fiche détaillée au clic. Les trames APRS des 24 dernières heures sont rechargées au démarrage.
@@ -147,15 +169,14 @@ Prérequis :
 - **JDK 17**, avec `javac`, `jar` et `jpackage` ;
 - le compilateur C# de **.NET Framework 4**, `csc.exe`, présent sur tout Windows 10/11 ;
 - **Go** (go.dev) dans `<Bsht>\tools\go`, pour le pont WhatsApp `wabridge.exe` : facultatif (sans Go, l'envoi WhatsApp est indisponible) ; les modules sont téléchargés au premier build ;
-- le dossier voisin `mod/src`, qui contient les décodeurs SARSAT, radiosondes et Reed-Solomon partagés avec la version Android ;
 - pour les tests, les enregistrements de [HTCommander](https://github.com/Ylianst/HTCommander) (`HTCommander-main/src/test`).
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File pcuild.ps1          # compile, teste, empaquette
-powershell -ExecutionPolicy Bypass -File pcuild.ps1 -NoTest  # sans les tests
+powershell -ExecutionPolicy Bypass -File pc\build.ps1          # compile, teste, empaquette
+powershell -ExecutionPolicy Bypass -File pc\build.ps1 -NoTest  # sans les tests
 ```
 
-Les chemins du JDK et des dossiers voisins sont définis en tête de `pcuild.ps1` : adaptez-les à votre machine.
+Les chemins du JDK et des dossiers voisins sont définis en tête de `pc\build.ps1` : adaptez-les à votre machine.
 
 La version vient de `VERSION` dans `App.java`. Pour publier une version, augmentez ce numéro, commitez et poussez, puis lancez `build.ps1 -Release -Notes "Nouveautés…"` (GitHub CLI requis, après `gh auth login`). Le script crée la Release `v<version>` avec `HTMod-Setup.exe` et son empreinte `HTMod-Setup.exe.sha256`. Au démarrage, puis une fois par jour, les HTMod installés la détectent (**Options › Rechercher une mise à jour**). Ils téléchargent l'installateur, vérifient l'empreinte, l'installent au même endroit et redémarrent.
 

@@ -28,6 +28,7 @@ class MoreScreen(act: MainActivity) : Screen(act) {
         for ((id, name, sub) in listOf(
             Triple("canaux", tr("Canaux et fréquence"), tr("Groupes, canaux mémoire, accord libre, ajout et modification")),
             Triple("decodages", tr("Décodages SARSAT / sondes"), tr("Balises de détresse 406 MHz et radiosondes")),
+            Triple("meteo433", tr("Sonde météo domestique"), tr("Capteurs de température 433 MHz : Oregon, Hideki, Nexus, LaCrosse…")),
             Triple("bandscope", "Bandscope", tr("Balayage ±100 kHz à ±1 MHz avec le S-mètre du poste")),
             Triple("sstv", "SSTV", tr("Réception d'images, galerie, émission")),
             Triple("satellites", tr("Satellites"), tr("Passages, Doppler, suivi avec le poste")),
@@ -108,11 +109,57 @@ class DetectionsScreen(act: MainActivity) : Screen(act) {
 
     override fun refresh() {
         val e = engine ?: return
-        rows = e.detections()
+        rows = e.detections().filter { it.kind != Decoders.KIND_METEO433 } // sondes meteo : tuile dediee
         adapter.notifyDataSetChanged()
         empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
         val (t, c) = e.mode()
         mode.set(t, c)
+    }
+}
+
+/** Sondes meteo domestiques 433 MHz : derniere mesure de chaque capteur entendu. */
+class Meteo433Screen(act: MainActivity) : Screen(act) {
+    override val title = tr("Sonde météo domestique")
+    private val mode = k.chip()
+    private val list = k.vbox(k.dp(10))
+    private val empty = k.text(tr("Aucun capteur reçu pour l'instant."), 14f, Col.MUTED)
+    private var shown = -1
+    private val tf = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
+
+    override val view: View = k.scroll(k.vbox(k.dp(12)).apply {
+        addView(mode, lp(WRAP, WRAP))
+        addView(empty)
+        addView(list)
+        addView(k.card().apply {
+            addView(k.label(tr("Réglage du poste")), lp().apply { bottomMargin = k.dp(6) })
+            addView(k.text(tr("1. Mettez le poste en AM sur la fréquence du capteur (433,92 MHz en général) et nommez le canal « 433 » ou « Météo » : le décodage démarre tout seul.\n") +
+                tr("2. Les capteurs dérivent souvent de 20 à 100 kHz : repérez leur salve avec le BANDSCOPE et réglez le canal sur cette fréquence.\n") +
+                tr("3. Squelch au plus bas : un capteur émet une courte salve toutes les 30 à 60 secondes.\n") +
+                tr("Capteurs reconnus : Oregon Scientific, Hideki / TFA / Cresta, Nexus, Rubicson, Solight, Prologue, ThermoPro, inFactory, Esperanza, Auriol, Alecto, Fine Offset / Telldus, LaCrosse TX141, Ambient F007TH. Les capteurs à modulation FSK ne sont pas reçus en AM."), 13.5f, Col.TEXT2))
+        })
+    })
+
+    override fun refresh() {
+        val e = engine ?: return
+        val (t, c) = e.mode()
+        mode.set(t, c)
+        val all = e.detections().filter { it.kind == Decoders.KIND_METEO433 }
+        if (all.size == shown) return
+        shown = all.size
+        // derniere mesure de chaque capteur (la liste est la plus recente d'abord)
+        val last = LinkedHashMap<String, Decoders.Detection>()
+        for (d in all) if (!last.containsKey(d.id)) last[d.id] = d
+        list.removeAllViews()
+        empty.visibility = if (last.isEmpty()) View.VISIBLE else View.GONE
+        for (d in last.values) {
+            list.addView(k.card().apply {
+                val top = k.hbox()
+                top.addView(k.text(d.id ?: "", 15f, Col.AMBER, bold = true), lp(0, WRAP, 1f))
+                top.addView(k.text(tf.format(Date(d.receivedMs)) + if (d.count > 1) "  ×" + d.count else "", 12f, Col.MUTED, mono = true))
+                addView(top)
+                addView(k.text(d.text ?: "", 26f, Col.TEXT, bold = true), lp().apply { topMargin = k.dp(4) })
+            })
+        }
     }
 }
 
@@ -166,7 +213,7 @@ class SettingsScreen(act: MainActivity) : Screen(act) {
         })
         addView(k.card().apply {
             addView(k.label(tr("Décoder un fichier WAV")), lp().apply { bottomMargin = k.dp(8) })
-            for ((mode, name) in listOf(Pair(-2, "POCSAG"), Pair(-1, "APRS"), Pair(1, "SARSAT"), Pair(2, tr("Radiosonde")))) {
+            for ((mode, name) in listOf(Pair(-2, "POCSAG"), Pair(-1, "APRS"), Pair(1, "SARSAT"), Pair(2, tr("Radiosonde")), Pair(3, tr("Sonde météo 433")))) {
                 addView(k.key(name, small = true) { decodeWav(mode) }, lp().apply { bottomMargin = k.dp(6) })
             }
             addView(k.note(tr("Le résultat apparaît dans l'onglet correspondant et dans le JOURNAL.")))

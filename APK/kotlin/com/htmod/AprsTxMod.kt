@@ -136,6 +136,19 @@ class AprsTxMod(private val host: Engine) {
         return null
     }
 
+    /** Enregistre les reglages APRS dans le poste (et le chemin s'il a change). Renvoie une erreur ou null. */
+    fun saveSettings(a: Radio.AprsSettings, path: String): String? {
+        val r = host.radio
+        if (!r.isRunning) return tr("Connectez d'abord le poste.")
+        if (r.aprsSettings() == null) { r.readAprsSettings(); return tr("Réglages APRS du poste pas encore lus, réessayez dans un instant.") }
+        r.takeAprsWriteMsg()
+        if (!r.writeAprsSettings(a)) return tr("Réglages APRS du poste pas encore lus, réessayez dans un instant.")
+        val p = path.trim().uppercase(Locale.ROOT)
+        if (p != (r.aprsPath() ?: "").trim().uppercase(Locale.ROOT)) r.writeAprsPath(p)
+        host.log(tr("APRS : enregistrement des réglages dans le poste (") + a.source().ifEmpty { tr("pas d'indicatif") } + ")")
+        return null
+    }
+
     fun intervalText(): String = host.radio.aprsSettings()?.let { interval(it).toString() + " s" } ?: "?"
 
     fun reload(): String? {

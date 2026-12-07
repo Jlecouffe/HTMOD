@@ -5,12 +5,15 @@
  * de l'onglet Satellites). La trame est confiee au TNC du poste (HT_SEND_DATA), qui l'emet en AFSK 1200
  * sur le canal nomme « APRS » s'il existe, sinon sur le canal du VFO A ; pas besoin du canal audio.
  * Emission manuelle (ÉMETTRE TRAME) ou balise automatique a l'intervalle du poste, en bande radioamateur.
+ * MODIFIER LES RÉGLAGES : tous les reglages APRS du poste (WRITE_BSS_SETTINGS, SET_APRS_PATH), relus ensuite.
  */
 package com.htmod;
 
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -21,7 +24,11 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JDialog;
+import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
@@ -48,6 +55,8 @@ final class AprsTxPanel extends Shack.Card {
     private final Shack.Switch autoSw = new Shack.Switch(Tr.t("Balise automatique (intervalle du poste)"), false);
     private volatile byte[] pending;
     private long lastSent;
+    /** Reglages en cours d'enregistrement : objet lu avant l'ecriture (la relecture en cree un nouveau). */
+    private Radio.AprsSettings savedFrom;
 
     AprsTxPanel(Host host) {
         super(16);
@@ -67,9 +76,17 @@ final class AprsTxPanel extends Shack.Card {
         add(left(params));
         Shack.Key reload = new Shack.Key(Tr.t("RELIRE LE POSTE")).font(Shack.bold(11.5f));
         reload.addActionListener(e -> reload());
-        reload.setPreferredSize(new Dimension(170, 36));
-        reload.setMaximumSize(new Dimension(170, 36));
-        add(left(reload));
+        reload.setPreferredSize(new Dimension(150, 36));
+        Shack.Key edit = new Shack.Key(Tr.t("MODIFIER LES RÉGLAGES")).font(Shack.bold(11.5f));
+        edit.addActionListener(e -> editSettings());
+        edit.setPreferredSize(new Dimension(190, 36));
+        JPanel keys = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        keys.setOpaque(false);
+        keys.add(reload);
+        keys.add(Box.createHorizontalStrut(8));
+        keys.add(edit);
+        keys.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
+        add(left(keys));
         add(Box.createVerticalStrut(10));
         add(left(caption(Tr.t("Champ d'information (vide = balise de position)"))));
         infoField.setText(prefs.get("aprsTxInfo", ""));
@@ -93,7 +110,7 @@ final class AprsTxPanel extends Shack.Card {
         add(Box.createVerticalStrut(8));
         JLabel note = new JLabel(Tr.t("<html><body style='width:270px'>La trame est modulée par le TNC du poste (AFSK 1200) ")
                 + Tr.t("et émise dès que le canal est libre, sur le canal nommé « APRS » s'il existe, sinon sur celui du VFO A. ")
-                + Tr.t("Indicatif, symbole, chemin et commentaire se règlent dans le poste ou son appli. Réservé aux radioamateurs.</body></html>"));
+                + Tr.t("Indicatif, symbole, chemin, commentaire et balise se règlent avec MODIFIER LES RÉGLAGES. Réservé aux radioamateurs.</body></html>"));
         note.setFont(Shack.body(11.5f));
         note.setForeground(Shack.MUTED);
         add(left(note));
@@ -190,6 +207,10 @@ final class AprsTxPanel extends Shack.Card {
                     .append(hz > 0 ? " · " + Bandscope.mhz(hz) + " MHz" + (PocsagPanel.amateur(hz) ? "" : Tr.t(" (hors bande radioamateur)")) : Tr.t(" · émission interdite"));
         }
         params.setText(sb.toString());
+        String msg = r.takeAprsWriteMsg();
+        if (msg != null) { savedFrom = null; status(msg, Shack.RED); }
+        else if (savedFrom != null && a != null && a != savedFrom) { savedFrom = null; status(Tr.t("Réglages enregistrés et relus dans le poste."), Shack.GREEN); }
+        else if (savedFrom != null && !r.isRunning()) savedFrom = null;
         boolean busy = pending != null;
         sendKey.setText(busy ? Tr.t("EN ATTENTE DU CANAL…") : Tr.t("ÉMETTRE TRAME"));
     }
@@ -209,6 +230,192 @@ final class AprsTxPanel extends Shack.Card {
         if (om >= 59.995) { od++; om = 0; }
         return String.format(Locale.ROOT, "!%02d%05.2f%c%c%03d%05.2f%c%c%s", ld, lm, lat < 0 ? 'S' : 'N', table,
                 od, om, lon < 0 ? 'W' : 'E', code, comment == null ? "" : comment);
+    }
+
+    // ------------------------------------------------------------------ Modification des reglages du poste
+
+    private static final String[] SYMBOLS = {"/[", "/>", "/k", "/v", "/u", "/j", "/<", "/b", "/R", "/U", "/-", "/y", "/r", "/#", "/&", "/_",
+            "/'", "/X", "/O", "/s", "/Y", "/a", "/f", "/P", "/l", "/n", "\\k", "\\S"};
+
+    /** Texte ASCII imprimable (le poste ne stocke pas les accents). */
+    private static String ascii(String s) {
+        String n = Normalizer.normalize(s == null ? "" : s, Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+        StringBuilder b = new StringBuilder();
+        for (char c : n.toCharArray()) if (c >= ' ' && c <= '~') b.append(c);
+        return b.toString().trim();
+    }
+
+    private static int intField(JTextField f, int lo, int hi, String name) {
+        String t = f.getText().trim();
+        int v;
+        try { v = t.isEmpty() ? 0 : Integer.parseInt(t); } catch (NumberFormatException e) { v = -1; }
+        if (v < lo || v > hi) throw new IllegalArgumentException(name + Tr.t(" : valeur entre ") + lo + Tr.t(" et ") + hi + ".");
+        return v;
+    }
+
+    private static JLabel cap(String s) {
+        JLabel l = Shack.label(s, Shack.body(12f), Shack.MUTED);
+        l.setBorder(new EmptyBorder(10, 2, 4, 0));
+        return l;
+    }
+
+    private static JLabel head(String s) {
+        JLabel l = Shack.label(s.toUpperCase(Locale.ROOT), Shack.tracked(Shack.mono(10f), 0.14f), Shack.AMBER);
+        l.setBorder(new EmptyBorder(14, 0, 2, 0));
+        return l;
+    }
+
+    private static JPanel rowOf(JComponent... cs) {
+        JPanel r = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        r.setOpaque(false);
+        for (JComponent c : cs) r.add(c);
+        return r;
+    }
+
+    /** Petit bloc « titre au-dessus du champ ». */
+    private static JPanel col(String t, JComponent c) {
+        JPanel p = new JPanel();
+        p.setOpaque(false);
+        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
+        JLabel l = cap(t);
+        l.setBorder(new EmptyBorder(6, 2, 4, 0));
+        p.add(left(l));
+        p.add(left(c));
+        return p;
+    }
+
+    /** Fenetre de modification de tous les reglages APRS du poste. */
+    void editSettings() {
+        Radio r = host.radio();
+        if (!r.isRunning()) { warn(Tr.t("Connectez d'abord le poste.")); return; }
+        Radio.AprsSettings a = r.aprsSettings();
+        if (a == null) { r.readAprsSettings(); warn(Tr.t("Réglages APRS du poste pas encore lus, réessayez dans un instant.")); return; }
+        JDialog d = new JDialog(SwingUtilities.getWindowAncestor(this), Tr.t("Réglages APRS du poste"));
+        d.setModal(true);
+        JPanel p = new JPanel();
+        p.setBackground(Shack.BG);
+        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
+        p.setBorder(new EmptyBorder(10, 18, 14, 18));
+
+        JTextField call = Shack.field(a.callsign, 8), ssid = Shack.field(String.valueOf(a.ssid), 3);
+        JTextField sym = Shack.field(a.symbol, 3), comment = Shack.field(a.beacon, 20);
+        JTextField path = Shack.field(r.aprsPath() == null ? "" : r.aprsPath(), 20);
+        JTextField interval = Shack.field(String.valueOf(a.intervalS), 6);
+        JTextField pttId = Shack.field(a.pttIdInfo, 14);
+        JTextField fwd = Shack.field(String.valueOf(a.maxFwdTimes), 3), ttl = Shack.field(String.valueOf(a.timeToLive), 3);
+        path.setToolTipText(DEFAULT_PATH);
+        JLabel symName = Shack.label(" ", Shack.body(12.5f), Shack.TEXT2);
+        Runnable showSym = () -> {
+            String t = sym.getText().trim();
+            symName.setText(t.length() == 2 ? Aprs.symbolName(t.charAt(0), t.charAt(1)) : t.isEmpty() ? Tr.t("(aucun, /[ par défaut)") : Tr.t("2 caractères : table puis code"));
+        };
+        sym.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { showSym.run(); }
+            @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { showSym.run(); }
+            @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { showSym.run(); }
+        });
+        showSym.run();
+        Shack.Key pick = new Shack.Key(Tr.t("CHOISIR")).font(Shack.bold(11.5f));
+        pick.setPreferredSize(new Dimension(100, 36));
+        pick.addActionListener(e -> {
+            JPopupMenu m = new JPopupMenu();
+            for (String c : SYMBOLS) {
+                JMenuItem it = new JMenuItem(c + "   " + Aprs.symbolName(c.charAt(0), c.charAt(1)));
+                it.addActionListener(ev -> sym.setText(c));
+                m.add(it);
+            }
+            m.show(pick, 0, pick.getHeight());
+        });
+        Shack.Switch share = new Shack.Switch(Tr.t("Balise de position du poste (partage de position)"), a.shareLocation);
+        Shack.Switch smart = new Shack.Switch(Tr.t("SmartBeacon (intervalle selon la vitesse)"), a.smartBeacon);
+        Shack.Switch pttPos = new Shack.Switch(Tr.t("Envoyer la position au relâchement du PTT"), a.sendLocationOnPtt);
+        Shack.Switch pttIdSw = new Shack.Switch(Tr.t("Envoyer le texte d'identification au relâchement du PTT"), a.sendIdOnPtt);
+        Shack.Switch volt = new Shack.Switch(Tr.t("Joindre la tension de la batterie"), a.sendVoltage);
+        Shack.Switch check = new Shack.Switch(Tr.t("Autoriser la demande de position à distance"), a.allowPositionCheck);
+        int[] fmt = {a.packetFormat == 1 ? 1 : 0};
+        JPanel fmtKeys = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        fmtKeys.setOpaque(false);
+        Shack.choice(fmtKeys, new String[]{"BSS", "APRS"}, fmt[0], i -> fmt[0] = i);
+
+        p.add(left(head(Tr.t("Station"))));
+        p.add(left(rowOf(col(Tr.t("Indicatif"), call), col("SSID", ssid))));
+        p.add(left(col(Tr.t("Symbole (table + code)"), rowOf(sym, pick, symName))));
+        p.add(left(col(Tr.t("Commentaire de balise"), comment)));
+        p.add(left(col(Tr.t("Chemin (relais)"), path)));
+        JLabel note = Shack.label(Tr.t("SSID courants : 0 station fixe, 7 portatif, 9 véhicule. Chemin habituel : WIDE1-1,WIDE2-1 (vide = défaut)."),
+                Shack.body(11.5f), Shack.MUTED);
+        note.setBorder(new EmptyBorder(6, 2, 0, 0));
+        p.add(left(note));
+        p.add(left(head(Tr.t("Balise"))));
+        p.add(left(col(Tr.t("Intervalle (secondes, par pas de 10)"), interval)));
+        p.add(left(cap(Tr.t("Format des trames du poste"))));
+        p.add(left(fmtKeys));
+        p.add(left(head("PTT")));
+        p.add(left(col(Tr.t("Texte d'identification"), pttId)));
+        p.add(left(head(Tr.t("Avancé"))));
+        p.add(left(rowOf(col(Tr.t("Relais max."), fwd), col(Tr.t("Durée de vie"), ttl))));
+        p.add(Box.createVerticalStrut(6));
+        for (Shack.Switch sw : new Shack.Switch[]{share, smart, pttPos, pttIdSw, volt, check}) {
+            sw.setPreferredSize(new Dimension(470, 32));
+            sw.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
+            p.add(left(sw));
+        }
+
+        JPanel br = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 8));
+        br.setOpaque(false);
+        Shack.Key cancel = new Shack.Key(Tr.t("ANNULER")).font(Shack.bold(12f));
+        cancel.addActionListener(e -> d.dispose());
+        Shack.Key ok = new Shack.Key(Tr.t("ENREGISTRER DANS LE POSTE")).primary().font(Shack.bold(12f));
+        ok.addActionListener(e -> {
+            try {
+                String c = call.getText().trim().toUpperCase(Locale.ROOT);
+                if (!c.matches("[A-Z0-9]{0,6}")) throw new IllegalArgumentException(Tr.t("Indicatif : 6 lettres ou chiffres au plus, sans le SSID."));
+                String sy = sym.getText().trim();
+                if (!sy.isEmpty() && (sy.length() != 2 || !ascii(sy).equals(sy)))
+                    throw new IllegalArgumentException(Tr.t("Symbole : 2 caractères (table puis code), ex. /[ ou />."));
+                String pa = path.getText().trim().toUpperCase(Locale.ROOT).replaceAll("\\s+", "");
+                if (!pa.isEmpty() && !pa.matches("[A-Z0-9]{1,6}(-[0-9]{1,2})?(,[A-Z0-9]{1,6}(-[0-9]{1,2})?){0,7}"))
+                    throw new IllegalArgumentException(Tr.t("Chemin : relais séparés par des virgules, ex. WIDE1-1,WIDE2-1."));
+                Radio.AprsSettings n = new Radio.AprsSettings();
+                n.callsign = c;
+                n.ssid = intField(ssid, 0, 15, "SSID");
+                n.symbol = sy;
+                n.beacon = ascii(comment.getText());
+                if (n.beacon.length() > 18) throw new IllegalArgumentException(Tr.t("Commentaire de balise") + " : " + Tr.t("18 caractères max."));
+                n.intervalS = intField(interval, 0, 2550, Tr.t("Intervalle")) / 10 * 10;
+                n.shareLocation = share.isOn();
+                n.smartBeacon = smart.isOn();
+                n.packetFormat = fmt[0];
+                n.sendLocationOnPtt = pttPos.isOn();
+                n.sendIdOnPtt = pttIdSw.isOn();
+                n.pttIdInfo = ascii(pttId.getText());
+                if (n.pttIdInfo.length() > 12) throw new IllegalArgumentException(Tr.t("Texte d'identification") + " : " + Tr.t("12 caractères max."));
+                n.sendVoltage = volt.isOn();
+                n.allowPositionCheck = check.isOn();
+                n.maxFwdTimes = intField(fwd, 0, 15, Tr.t("Relais max."));
+                n.timeToLive = intField(ttl, 0, 15, Tr.t("Durée de vie"));
+                if (!r.isRunning()) throw new IllegalArgumentException(Tr.t("Connectez d'abord le poste."));
+                savedFrom = r.aprsSettings();
+                r.takeAprsWriteMsg();
+                if (!r.writeAprsSettings(n)) { savedFrom = null; throw new IllegalArgumentException(Tr.t("Réglages APRS du poste pas encore lus, réessayez dans un instant.")); }
+                String cur = r.aprsPath() == null ? "" : r.aprsPath().trim().toUpperCase(Locale.ROOT);
+                if (!pa.equals(cur)) r.writeAprsPath(pa);
+                host.log(Tr.t("APRS : enregistrement des réglages dans le poste (") + (n.source().isEmpty() ? Tr.t("pas d'indicatif") : n.source()) + ")");
+                status(Tr.t("Enregistrement dans le poste…"), Shack.AMBER);
+                d.dispose();
+            } catch (IllegalArgumentException ex) {
+                JOptionPane.showMessageDialog(d, ex.getMessage(), "APRS", JOptionPane.WARNING_MESSAGE);
+            }
+        });
+        br.add(cancel);
+        br.add(ok);
+        p.add(left(br));
+        d.setContentPane(Shack.scroll(p));
+        d.pack();
+        java.awt.Rectangle screen = getGraphicsConfiguration() == null ? null : getGraphicsConfiguration().getBounds();
+        if (screen != null && d.getHeight() > screen.height - 80) d.setSize(d.getWidth() + 20, screen.height - 80);
+        d.setLocationRelativeTo(this);
+        d.setVisible(true);
     }
 
     // ------------------------------------------------------------------ Emission

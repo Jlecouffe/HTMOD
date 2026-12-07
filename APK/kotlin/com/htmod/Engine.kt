@@ -115,6 +115,7 @@ class Engine(ctx: Context, val ui: Ui) : Radio.Listener, Decoders.Listener {
             sweeping -> Pair(tr("BALAYAGE BANDSCOPE · DÉCODAGES EN PAUSE"), Col.AMBER)
             m == Decoders.MODE_NONE -> Pair(tr("APRS ET POCSAG · SARSAT/SONDES EN ATTENTE"), Col.CYAN)
             m == Decoders.MODE_SARSAT -> Pair(tr("DÉCODAGE SARSAT") + if (f != 0) tr(" (FORCÉ)") else "", Col.RED)
+            m == Decoders.MODE_METEO433 -> Pair(tr("DÉCODAGE SONDES MÉTÉO 433 MHz"), Col.AMBER)
             else -> Pair(tr("DÉCODAGE RADIOSONDE") + if (f != 0) tr(" (FORCÉ)") else "", Col.GREEN)
         }
     }
@@ -314,7 +315,8 @@ class Engine(ctx: Context, val ui: Ui) : Radio.Listener, Decoders.Listener {
             val title = if (sarsat) d.id else if (!d.id.isNullOrEmpty()) d.id.replace("IDa:", "") else d.kind
             map.put(mapKey(d), if (sarsat) MapStore.KIND_SARSAT else MapStore.KIND_SONDE, title ?: "", d.title ?: "", d.text ?: "", d.lat, d.lon, '/', 'O', System.currentTimeMillis())
         }
-        ui.notify(d.title ?: "", d.text ?: "", d.alert)
+        // sondes meteo 433 : une mesure toutes les 30 a 60 s par capteur -> notification au premier passage seulement
+        if (d.kind != Decoders.KIND_METEO433 || d.count <= 1) ui.notify(d.title ?: "", d.text ?: "", d.alert)
     }
 
     // ------------------------------------------------------------------ APRS
@@ -426,32 +428,91 @@ class Engine(ctx: Context, val ui: Ui) : Radio.Listener, Decoders.Listener {
 
     // ------------------------------------------------------------------ Haut-parleur du telephone
 
-    private var speaker: AudioTrack? = null
+    // Tampon de gigue : l'audio du poste arrive par paquets irreguliers (Bluetooth) et le decodage tourne sur le
+    // meme fil. Un fil dedie joue une reserve : 250 ms constituees avant de jouer (et apres chaque trou), audio
+    // en retard saute au-dela de 700 ms (retour a 300 ms) pour que le son ne prenne pas de retard.
+    private val spkLock = Object()
+    private val ring = ShortArray(Decoders.SAMPLE_RATE * 2)
+    private var ringHead = 0
+    private var ringCount = 0
+    private var spkThread: Thread? = null
+    /** Generation du fil haut-parleur : un ancien fil s'arrete des qu'elle change. */
+    @Volatile private var spkGen = 0
 
-    @Synchronized private fun play(pcm: ShortArray, len: Int) {
-        try {
-            var s = speaker
-            if (s == null) {
-                val min = AudioTrack.getMinBufferSize(Decoders.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                s = AudioTrack.Builder()
-                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                    .setAudioFormat(AudioFormat.Builder().setSampleRate(Decoders.SAMPLE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                    .setBufferSizeInBytes(Math.max(min, Decoders.SAMPLE_RATE))
-                    .setTransferMode(AudioTrack.MODE_STREAM).build()
-                s.play()
-                speaker = s
+    private fun play(pcm: ShortArray, len: Int) {
+        synchronized(spkLock) {
+            val n = ring.size
+            for (i in 0 until len) {
+                ring[(ringHead + ringCount) % n] = pcm[i]
+                if (ringCount < n) ringCount++ else ringHead = (ringHead + 1) % n
             }
-            s!!.write(pcm, 0, len, AudioTrack.WRITE_NON_BLOCKING)
-        } catch (e: Exception) {
-            log(tr("Sortie audio impossible : ") + e.message)
-            Prefs.putBoolean("listen", false)
+            if (ringCount > SPK_MAXLAT) {
+                val drop = ringCount - SPK_TARGET
+                ringHead = (ringHead + drop) % n
+                ringCount -= drop
+            }
+            spkLock.notifyAll()
+            if (spkThread == null) {
+                val gen = ++spkGen
+                spkThread = Thread({ speakerLoop(gen) }, "htmod-haut-parleur").apply {
+                    isDaemon = true
+                    priority = Thread.MAX_PRIORITY
+                    start()
+                }
+            }
         }
     }
 
-    @Synchronized fun closeSpeaker() {
-        speaker?.let { try { it.stop() } catch (e: Exception) {}; it.release() }
-        speaker = null
+    private fun speakerLoop(gen: Int) {
+        var track: AudioTrack? = null
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+            val min = AudioTrack.getMinBufferSize(Decoders.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            track = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(Decoders.SAMPLE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                .setBufferSizeInBytes(Math.max(min, Decoders.SAMPLE_RATE * 2 / 8)) // 125 ms : la reserve est dans ring
+                .setTransferMode(AudioTrack.MODE_STREAM).build()
+            track.play()
+            val chunk = ShortArray(Decoders.SAMPLE_RATE / 50) // 20 ms
+            var primed = false
+            while (spkGen == gen) {
+                var n = 0
+                synchronized(spkLock) {
+                    if (!primed) {
+                        if (ringCount < SPK_PREBUF) { spkLock.wait(200); return@synchronized }
+                        primed = true
+                    }
+                    if (ringCount == 0) { primed = false; return@synchronized } // trou : nouvelle reserve
+                    n = Math.min(chunk.size, ringCount)
+                    for (i in 0 until n) chunk[i] = ring[(ringHead + i) % ring.size]
+                    ringHead = (ringHead + n) % ring.size
+                    ringCount -= n
+                }
+                if (n > 0) track.write(chunk, 0, n) // bloquant : cadence du haut-parleur
+            }
+        } catch (e: InterruptedException) {
+        } catch (e: Exception) {
+            if (spkGen == gen) {
+                log(tr("Sortie audio impossible : ") + e.message)
+                Prefs.putBoolean("listen", false)
+            }
+        } finally {
+            track?.let { try { it.stop() } catch (e: Exception) {}; it.release() }
+            synchronized(spkLock) { if (spkThread === Thread.currentThread()) spkThread = null }
+        }
+    }
+
+    fun closeSpeaker() {
+        synchronized(spkLock) {
+            spkGen++
+            spkThread?.interrupt()
+            spkThread = null
+            ringHead = 0
+            ringCount = 0
+            spkLock.notifyAll()
+        }
     }
 
     var listen: Boolean
@@ -512,9 +573,17 @@ class Engine(ctx: Context, val ui: Ui) : Radio.Listener, Decoders.Listener {
     }
 
     companion object {
-        const val VERSION = "3.0"
+        const val VERSION = "5.1"
+        /** Haut-parleur : reserve avant de jouer, retard maximal, retour apres saut (en echantillons). */
+        const val SPK_PREBUF = Decoders.SAMPLE_RATE * 250 / 1000
+        const val SPK_MAXLAT = Decoders.SAMPLE_RATE * 700 / 1000
+        const val SPK_TARGET = Decoders.SAMPLE_RATE * 300 / 1000
 
         fun mhz(hz: Long): String = String.format(Locale.ROOT, "%.4f", hz / 1e6)
+
+        /** Bluetooth autorise : « Appareils a proximite » sur Android 12+, accorde a l'installation avant. */
+        fun bluetoothAllowed(c: Context): Boolean = android.os.Build.VERSION.SDK_INT < 31 ||
+            c.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
         fun bluetoothOn(c: Context): Boolean {
             val ad = (c.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager?)?.adapter

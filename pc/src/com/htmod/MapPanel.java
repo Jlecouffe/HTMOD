@@ -44,7 +44,7 @@ import javax.swing.JComponent;
 import javax.swing.SwingUtilities;
 
 final class MapPanel extends JComponent {
-    static final int KIND_APRS = 0, KIND_SONDE = 1, KIND_SARSAT = 2;
+    static final int KIND_APRS = 0, KIND_SONDE = 1, KIND_SARSAT = 2, KIND_FT8 = 3;
     private static final int TILE = 256;
     private static final String USER_AGENT = "HTMod/1.1 (Windows; decodeur radioamateur SARSAT/radiosondes/APRS)";
 
@@ -55,6 +55,7 @@ final class MapPanel extends JComponent {
         char symTable = '/', symCode = ' ';
         double lat, lon;
         long time;
+        int source;                     // 0 = decodeurs du PC, 1 = poste RT-950
         final List<double[]> track = new ArrayList<>();
 
         Marker(String key) { this.key = key; }
@@ -78,6 +79,8 @@ final class MapPanel extends JComponent {
     private double cx, cy; // centre en pixels monde au zoom courant
     private boolean night, topo;
     private Marker selected;
+    private int sourceMask = 3;         // bit 0 = RT-660 / PC, bit 1 = RT-950
+    private volatile String callFilter = ""; // recherche d'indicatif (vide = tout afficher)
     private Point dragFrom;
     private double dragCx, dragCy;
     private Consumer<Marker> onSelect = m -> {};
@@ -85,6 +88,8 @@ final class MapPanel extends JComponent {
     private volatile boolean tileErrorLogged;
     /** Journal de l'appli (erreurs de tuiles). */
     Consumer<String> logSink = s -> {};
+    /** Ma position {lat, lon} (GPS du poste, sinon position d'observation), null si inconnue. */
+    java.util.function.Supplier<double[]> me = () -> null;
 
     /** Calque dessine par-dessus la carte (satellites...). */
     interface Overlay {
@@ -102,6 +107,11 @@ final class MapPanel extends JComponent {
     private Overlay underlay;
 
     void setUnderlay(Overlay o) { underlay = o; repaint(); }
+
+    /** Calque couverture (enveloppe APRS), au-dessus du vent et sous les epingles. */
+    private Overlay coverage;
+
+    void setCoverage(Overlay o) { coverage = o; repaint(); }
 
     /** {lat, lon} du point ecran (x, y). */
     double[] fromScreen(double x, double y) {
@@ -274,6 +284,11 @@ final class MapPanel extends JComponent {
 
     /** Idem avec l'heure de reception (stations relues au demarrage). */
     void put(String key, int kind, String title, String subtitle, String details, double lat, double lon, char symTable, char symCode, long time) {
+        put(key, kind, title, subtitle, details, lat, lon, symTable, symCode, time, 0);
+    }
+
+    /** Idem avec la source du point (0 = decodeurs du PC, 1 = poste RT-950). */
+    void put(String key, int kind, String title, String subtitle, String details, double lat, double lon, char symTable, char symCode, long time, int source) {
         Marker m;
         synchronized (markers) {
             m = markers.get(key);
@@ -291,6 +306,7 @@ final class MapPanel extends JComponent {
             m.symTable = symTable;
             m.symCode = symCode;
             m.time = time;
+            m.source = source;
             if (moved) {
                 m.track.add(new double[]{lat, lon});
                 if (m.track.size() > 800) m.track.remove(0);
@@ -319,8 +335,152 @@ final class MapPanel extends JComponent {
         return n;
     }
 
+    /** Retire de la carte toutes les epingles d'un indicatif de base (liste noire APRS). */
+    void removeByCall(String base) {
+        if (base == null || base.isEmpty()) return;
+        String fb = baseCall(base);
+        synchronized (markers) {
+            java.util.Iterator<Marker> it = markers.values().iterator();
+            while (it.hasNext()) {
+                Marker m = it.next();
+                if (m.kind == KIND_APRS && baseCall(m.title).equals(fb)) {
+                    if (m == selected) { selected = null; onSelect.accept(null); }
+                    it.remove();
+                }
+            }
+        }
+        repaint();
+    }
+
+    /** Positions {lat, lon} des epingles de ce type et de cette radio (calque couverture). */
+    List<double[]> pointsOfKind(int kind, int source) {
+        List<double[]> pts = new ArrayList<>();
+        synchronized (markers) {
+            for (Marker m : markers.values())
+                if ((m.kind == kind) && (m.source == source)) pts.add(new double[]{m.lat, m.lon});
+        }
+        return pts;
+    }
+
+    Marker get(String key) {
+        synchronized (markers) { return markers.get(key); }
+    }
+
+    // ------------------------------------------------------------------ Chemin station APRS -> moi
+
+    /** Relais de la derniere trame d'une station APRS (vide = recue en direct). */
+    List<String> routeRepeaters(Marker m) { return Aprs.repeaters(Aprs.tnc2In(m.details)); }
+
+    /** Points station, relais (null = position inconnue), moi ; null si pas APRS ou ma position inconnue. */
+    List<double[]> routePoints(Marker m, List<String> reps) {
+        double[] me = this.me.get();
+        if (m == null || m.kind != KIND_APRS || me == null) return null;
+        List<double[]> pts = new ArrayList<>();
+        pts.add(new double[]{m.lat, m.lon});
+        for (String c : reps) {
+            Marker d = get("A:" + c);
+            pts.add(d == null ? null : new double[]{d.lat, d.lon});
+        }
+        pts.add(me);
+        return pts;
+    }
+
+    /** Texte « jusqu'a moi » de la fiche, null si sans objet. */
+    String routeText(Marker m) {
+        if (m == null) return null;
+        List<String> reps = routeRepeaters(m);
+        List<double[]> pts = routePoints(m, reps);
+        return pts == null ? null : Aprs.routeText(reps, pts);
+    }
+
+    private void drawRoute(Graphics2D g, double ox, double oy) {
+        Marker m = selected;
+        if (m == null) return;
+        List<String> reps = routeRepeaters(m);
+        List<double[]> pts = routePoints(m, reps);
+        if (pts == null) return;
+        Path2D p = new Path2D.Double();
+        boolean first = true;
+        for (double[] pt : pts) {
+            if (pt == null) continue;
+            java.awt.geom.Point2D.Double c = toScreen(pt[0], pt[1]);
+            if (first) p.moveTo(c.x, c.y); else p.lineTo(c.x, c.y);
+            first = false;
+        }
+        g.setColor(Shack.alpha(Shack.BG, 150));
+        g.setStroke(new BasicStroke(6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        g.draw(p);
+        g.setColor(Shack.AMBER);
+        g.setStroke(new BasicStroke(3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 10f, new float[]{12f, 7f}, 0f));
+        g.draw(p);
+        g.setFont(Shack.monoBold(11f));
+        FontMetrics fm = g.getFontMetrics();
+        for (int i = 0; i <= reps.size(); i++) {
+            double[] pt = pts.get(i + 1);
+            if (pt == null) continue;
+            java.awt.geom.Point2D.Double c = toScreen(pt[0], pt[1]);
+            int x = (int) Math.round(c.x), y = (int) Math.round(c.y);
+            boolean me = i == reps.size();
+            g.setColor(Shack.BG);
+            g.fillOval(x - 8, y - 8, 16, 16);
+            g.setColor(me ? Shack.TEXT : Shack.AMBER);
+            g.fillOval(x - 6, y - 6, 12, 12);
+            if (me) { g.setColor(Shack.AMBER); g.fillOval(x - 3, y - 3, 6, 6); }
+            String t = me ? Tr.t("moi") : (i + 1) + " " + reps.get(i);
+            int tw = fm.stringWidth(t) + 10;
+            g.setColor(Shack.alpha(Shack.BG, 210));
+            g.fillRoundRect(x + 10, y - 9, tw, 17, 8, 8);
+            g.setColor(Shack.AMBER);
+            g.drawString(t, x + 15, y + 4);
+        }
+    }
+
+    /** Montre ou cache les points d'une radio (0 = RT-660 / PC, 1 = RT-950). */
+    void setSourceShown(int source, boolean shown) {
+        sourceMask = shown ? (sourceMask | (1 << source)) : (sourceMask & ~(1 << source));
+        if (selected != null && !sourceShown(selected.source)) {
+            selected = null;
+            onSelect.accept(null);
+        }
+        repaint();
+    }
+
+    boolean sourceShown(int source) { return (sourceMask & (1 << source)) != 0; }
+
+    /** Affichage des stations FT8 (spots du RT-950), commande par sa propre case sur la carte. */
+    private boolean showFt8;
+    void setFt8Shown(boolean v) { showFt8 = v; repaint(); }
+    boolean ft8Shown() { return showFt8; }
+
     private List<Marker> snapshot() {
-        synchronized (markers) { return new ArrayList<>(markers.values()); }
+        synchronized (markers) {
+            String fb = callFilter.isEmpty() ? "" : baseCall(callFilter);
+            if (sourceMask == 3 && fb.isEmpty() && showFt8) return new ArrayList<>(markers.values());
+            List<Marker> out = new ArrayList<>();
+            for (Marker m : markers.values()) {
+                // les spots FT8 ont leur propre case ; les autres suivent le filtre par radio
+                if (m.kind == KIND_FT8) { if (!showFt8) continue; }
+                else if (!sourceShown(m.source)) continue;
+                if (!fb.isEmpty() && !baseCall(m.title).startsWith(fb)) continue;
+                out.add(m);
+            }
+            return out;
+        }
+    }
+
+    /** Indicatif sans SSID, en majuscules : « F4DVK-2 » -> « F4DVK » (pour isoler toutes les SSID d'un indicatif). */
+    private static String baseCall(String s) {
+        if (s == null) return "";
+        String t = s.trim().toUpperCase(java.util.Locale.ROOT);
+        int d = t.indexOf('-');
+        return d < 0 ? t : t.substring(0, d);
+    }
+
+    /** Filtre d'indicatif de la carte : vide = tout afficher ; sinon seules les stations dont l'indicatif
+     *  (SSID ignorée) commence par le texte saisi sont montrées (F4DVK -> F4DVK-2, -3, -4…). */
+    void setCallFilter(String s) {
+        callFilter = s == null ? "" : s.trim();
+        repaint();
     }
 
     private void click(MouseEvent e) {
@@ -340,8 +500,26 @@ final class MapPanel extends JComponent {
         repaint();
     }
 
+    static final Color FT8_COLOR = new Color(0xB0, 0x80, 0xFF);   // violet : stations FT8
+
     static Color kindColor(int kind) {
-        return kind == KIND_SARSAT ? Shack.RED : kind == KIND_SONDE ? Shack.GREEN : Shack.CYAN;
+        return kind == KIND_SARSAT ? Shack.RED : kind == KIND_SONDE ? Shack.GREEN
+                : kind == KIND_FT8 ? FT8_COLOR : Shack.CYAN;
+    }
+
+    /** Couleur d'une epingle : celle du type pour le RT-660 / PC, ambre pour le RT-950,
+     *  pour reconnaitre d'un coup d'oeil quelle radio a entendu le point. FT8 : violet. */
+    static Color markerColor(int source, int kind) {
+        if (kind == KIND_FT8) return FT8_COLOR;
+        return source == 1 ? Shack.AMBER : kindColor(kind);
+    }
+
+    /** Glyphe d'une epingle selon son type. */
+    static String markerGlyph(Marker m) {
+        if (m.kind == KIND_SARSAT) return "!";
+        if (m.kind == KIND_SONDE) return "O";
+        if (m.kind == KIND_FT8) return "8";
+        return String.valueOf(m.symCode == ' ' ? '•' : m.symCode);
     }
 
     // ------------------------------------------------------------------ Tuiles
@@ -462,7 +640,7 @@ final class MapPanel extends JComponent {
         for (Marker m : snapshot()) {
             List<double[]> tr;
             synchronized (markers) { tr = new ArrayList<>(m.track); }
-            String sym = m.kind == KIND_SARSAT ? "!" : m.kind == KIND_SONDE ? "O" : String.valueOf(m.symCode == ' ' ? '•' : m.symCode);
+            String sym = markerGlyph(m);
             out.add(Json.obj("key", m.key, "kind", m.kind, "title", m.title, "sub", m.subtitle, "details", m.details,
                     "lat", m.lat, "lon", m.lon, "sym", sym, "time", m.time, "track", tr));
         }
@@ -515,6 +693,13 @@ final class MapPanel extends JComponent {
             gu.dispose();
         }
 
+        Overlay cov = coverage;
+        if (cov != null) {
+            Graphics2D gc = (Graphics2D) g.create();
+            cov.paint(gc, this);
+            gc.dispose();
+        }
+
         List<Marker> all = snapshot();
         // traces
         for (Marker m : all) {
@@ -525,10 +710,12 @@ final class MapPanel extends JComponent {
                 double x = lonToX(pt[1]) - ox, y = latToY(pt[0]) - oy;
                 if (i == 0) p.moveTo(x, y); else p.lineTo(x, y);
             }
-            g.setColor(Shack.alpha(kindColor(m.kind), m == selected ? 230 : 150));
+            g.setColor(Shack.alpha(markerColor(m.source, m.kind), m == selected ? 230 : 150));
             g.setStroke(new BasicStroke(m == selected ? 3f : 2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
             g.draw(p);
         }
+        // chemin de la station choisie jusqu'a moi
+        drawRoute(g, ox, oy);
         // epingles (les plus recentes au-dessus, la selection tout en haut)
         all.sort((a, b) -> a == selected ? 1 : b == selected ? -1 : Long.compare(a.time, b.time));
         for (Marker m : all) {
@@ -566,7 +753,7 @@ final class MapPanel extends JComponent {
 
     private void drawPin(Graphics2D g, int x, int y, Marker m, boolean sel) {
         float size = sel ? 40 : 32;
-        Color c = kindColor(m.kind);
+        Color c = markerColor(m.source, m.kind);
         AffineTransform at = g.getTransform();
         g.translate(x - size / 2, y - size);
         g.setColor(new Color(0, 0, 0, 90));
@@ -574,14 +761,15 @@ final class MapPanel extends JComponent {
         g.setColor(c);
         g.fill(Shack.pinPath(size, 0));
         if (sel) {
-            g.setColor(Shack.AMBER);
+            // liseré de selection : ambre, sauf sur les epingles RT-950 deja ambre
+            g.setColor(m.source == 1 ? Color.WHITE : Shack.AMBER);
             g.setStroke(new BasicStroke(2f));
             g.draw(Shack.pinPath(size, 0));
         }
         float r = size * 0.24f, ccx = size / 2, ccy = size * 0.42f;
         g.setColor(Shack.WELL);
         g.fill(new java.awt.geom.Ellipse2D.Float(ccx - r, ccy - r, 2 * r, 2 * r));
-        String sym = m.kind == KIND_SARSAT ? "!" : m.kind == KIND_SONDE ? "O" : String.valueOf(m.symCode == ' ' ? '•' : m.symCode);
+        String sym = markerGlyph(m);
         g.setFont(Shack.monoBold(size * 0.32f));
         FontMetrics fm = g.getFontMetrics();
         g.setColor(c);

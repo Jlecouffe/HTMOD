@@ -274,6 +274,16 @@ final class SatPanel extends JPanel implements MapPanel.Overlay {
         }
     }
 
+    /** Les satellites du catalogue (TLE + fréquences), pour les envoyer au poste RT-950. */
+    List<SatCatalog.Sat> catalogSats() { return catalog.all(); }
+
+    /** Met à jour les TLE (serveur Benshi + CelesTrak) et renvoie le message d'état. Hors du fil Swing. */
+    String refreshCatalog() {
+        String m = catalog.refresh();
+        SwingUtilities.invokeLater(this::refilter);
+        return m;
+    }
+
     private void refilter() {
         String q = search.getText().trim().toLowerCase(Locale.ROOT);
         List<SatCatalog.Sat> l = new ArrayList<>();

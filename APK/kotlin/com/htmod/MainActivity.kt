@@ -170,6 +170,7 @@ class MainActivity : Activity() {
             "pocsag" -> PocsagScreen(this)
             "carte" -> MapScreen(this)
             "aprs" -> AprsScreen(this)
+            "meteo433" -> Meteo433Screen(this)
             "plus" -> MoreScreen(this)
             "canaux" -> ChannelsScreen(this)
             "decodages" -> DetectionsScreen(this)
@@ -272,8 +273,12 @@ class MainActivity : Activity() {
 
     private fun askPermissions() {
         val need = ArrayList<String>()
-        need.add(Manifest.permission.BLUETOOTH_CONNECT)
-        need.add(Manifest.permission.BLUETOOTH_SCAN)
+        // « Appareils a proximite » : Android 12 et plus ; jusqu'a Android 11, BLUETOOTH / BLUETOOTH_ADMIN
+        // (manifeste) sont accordees a l'installation et ces deux autorisations n'existent pas (toujours refusees)
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            need.add(Manifest.permission.BLUETOOTH_CONNECT)
+            need.add(Manifest.permission.BLUETOOTH_SCAN)
+        }
         if (android.os.Build.VERSION.SDK_INT >= 33) need.add(Manifest.permission.POST_NOTIFICATIONS)
         if (!Prefs.getBoolean("micAsked", false)) { need.add(Manifest.permission.RECORD_AUDIO); Prefs.putBoolean("micAsked", true) }
         // position du telephone (carte, satellites, APRS) : redemandee tant qu'elle manque (Android se tait apres deux refus)
@@ -314,7 +319,7 @@ class MainActivity : Activity() {
     }
 
     private fun startAll() {
-        if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+        if (!Engine.bluetoothAllowed(this)) {
             k.dialog().setTitle("HTMod")
                 .setMessage(tr("HTMod a besoin de l'autorisation « Appareils à proximité » pour se connecter au poste en Bluetooth."))
                 .setPositiveButton(tr("RÉESSAYER")) { _, _ -> askPermissions() }

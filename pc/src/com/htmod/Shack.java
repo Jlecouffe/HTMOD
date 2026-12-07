@@ -8,8 +8,10 @@ package com.htmod;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Container;
 import java.awt.Cursor;
 import java.awt.Dimension;
+import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.GradientPaint;
@@ -164,6 +166,47 @@ final class Shack {
     }
 
     /** Panneau creux. */
+    /** FlowLayout qui annonce la hauteur reelle une fois les elements replies : le
+     *  FlowLayout standard suppose une seule ligne, et les lignes suivantes sont
+     *  masquees quand la fenetre retrecit (barre d'onglets). */
+    static class WrapFlow extends FlowLayout {
+        WrapFlow(int align, int hgap, int vgap) { super(align, hgap, vgap); }
+
+        @Override public Dimension preferredLayoutSize(Container target) { return wrapped(target, true); }
+
+        @Override public Dimension minimumLayoutSize(Container target) { return wrapped(target, false); }
+
+        private Dimension wrapped(Container target, boolean preferred) {
+            synchronized (target.getTreeLock()) {
+                int width = target.getWidth();
+                for (Container c = target; (width <= 0) && (c.getParent() != null); ) {
+                    c = c.getParent();
+                    width = c.getWidth();
+                }
+                if (width <= 0) width = Integer.MAX_VALUE;   // premier passage : une ligne
+                Insets in = target.getInsets();
+                int maxRow = width - in.left - in.right - getHgap() * 2;
+                int w = 0, h = 0, rowW = 0, rowH = 0;
+                for (Component m : target.getComponents()) {
+                    if (!m.isVisible()) continue;
+                    Dimension d = preferred ? m.getPreferredSize() : m.getMinimumSize();
+                    if ((rowW > 0) && (rowW + d.width > maxRow)) {
+                        w = Math.max(w, rowW);
+                        h += rowH + getVgap();
+                        rowW = 0;
+                        rowH = 0;
+                    }
+                    rowW += d.width + getHgap();
+                    rowH = Math.max(rowH, d.height);
+                }
+                w = Math.max(w, rowW);
+                h += rowH;
+                return new Dimension(w + in.left + in.right + getHgap() * 2,
+                        h + in.top + in.bottom + getVgap() * 2);
+            }
+        }
+    }
+
     static class Well extends JPanel {
         private final int radius;
 
@@ -448,6 +491,17 @@ final class Shack {
             if (i == 0) p.moveTo(x + i, v); else p.lineTo(x + i, v);
         }
         g.draw(p);
+    };
+
+    /** Thermometre (onglet MÉTÉO 433). */
+    static final Icon THERMO = (g, x, y, s, c) -> {
+        g.setColor(c);
+        g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        int cx = x + s / 2, r = Math.max(3, s / 5), top = y + 1, bulb = y + s - r - 1;
+        g.drawRoundRect(cx - r / 2 - 1, top, r + 2, bulb - top, r + 2, r + 2);
+        g.drawOval(cx - r, bulb - r, 2 * r, 2 * r);
+        g.fillOval(cx - r + 2, bulb - r + 2, 2 * r - 4, 2 * r - 4);
+        g.drawLine(cx, bulb - r, cx, top + s / 3);
     };
 
     static final Icon TARGET = (g, x, y, s, c) -> {

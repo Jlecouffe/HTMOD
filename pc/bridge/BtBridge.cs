@@ -14,10 +14,14 @@
  *   btbridge connect <MAC>      -> relais binaire sur stdin/stdout
  *   btbridge ports              -> une ligne par port COM (TNC KISS)
  *   btbridge serial COM3 9600   -> relais du port serie sur le canal 3 (meme format de trames)
+ *   btbridge rt950 [MAC]        -> RD-55 / RT-950 Pro : pont serie BLE WX_UART2BLE (service FFE0,
+ *                                  donnees FFE1 en ecriture sans reponse, notifications vers le
+ *                                  canal 0 ; canal 4 = caracteristique de commande FF31 du module).
+ *                                  Sans MAC : trouve par son annonce (nom ou service).
  *
  * Trames (dans les deux sens) : [canal:1][longueur:4, big-endian][donnees].
  * Canal 2 (sortie seulement) : evenement texte UTF-8 ("connected 0 ble", "connected 0 gaia",
- * "connected 1", "closed 1", "error ...").
+ * "connected 0 rt950 <taille d'ecriture>", "connected 1", "closed 1", "error ...").
  */
 using System;
 using System.Collections.Generic;
@@ -96,6 +100,8 @@ static class BtBridge
             if (args.Length >= 2 && args[0] == "firewall") return Firewall(args[1]);
             if (args.Length >= 1 && args[0] == "ports") return Ports();
             if (args.Length >= 3 && args[0] == "serial") return Serial(args[1], int.Parse(args[2]));
+            if (args.Length >= 1 && args[0] == "rt950") return Rt950(args.Length >= 2 ? args[1] : null);
+            if (args.Length >= 1 && args[0] == "blescan") return BleScan();
             Console.Error.WriteLine("usage : btbridge list | btbridge connect AA:BB:CC:DD:EE:FF | btbridge firewall <chemin de HTMod.exe>"
                 + " | btbridge ports | btbridge serial COM3 9600");
             return 2;
@@ -569,6 +575,228 @@ static class BtBridge
         foreach (Socket s in Socks) if (s != null) try { s.Close(); } catch { }
         if (bleDevice != null) try { bleDevice.Dispose(); } catch { }
         return 0;
+    }
+
+    // ------------------------------------------------------------------ RD-55 / RT-950 Pro (module BLE WX_UART2BLE)
+
+    static readonly Guid Rt950Service = new Guid("0000ffe0-0000-1000-8000-00805f9b34fb");
+    static readonly Guid Rt950Data = new Guid("0000ffe1-0000-1000-8000-00805f9b34fb");
+    static readonly Guid Rt950Control = new Guid("0000ff31-0000-1000-8000-00805f9b34fb");
+    const string Rt950Name = "WX_UART2BLE";
+
+    /** Le module annonce son nom, son service, ou repete son nom dans ses donnees constructeur. */
+    /// <summary>Scan BLE (publicites) ~8 s : liste « adresse TAB nom » des appareils BLE a proximite,
+    /// pour choisir un poste a enregistrer en profil (RT-950/WX_UART2BLE et autres).</summary>
+    static int BleScan()
+    {
+        var names = new Dictionary<ulong, string>();
+        var w = new Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher();
+        w.ScanningMode = Windows.Devices.Bluetooth.Advertisement.BluetoothLEScanningMode.Active;
+        w.Received += (s, e) =>
+        {
+            string nm = e.Advertisement != null ? e.Advertisement.LocalName : null;
+            lock (names)
+            {
+                string cur;
+                bool had = names.TryGetValue(e.BluetoothAddress, out cur);
+                if (!had || (string.IsNullOrEmpty(cur) && !string.IsNullOrEmpty(nm)))
+                    names[e.BluetoothAddress] = nm ?? "";
+            }
+        };
+        w.Start();
+        Thread.Sleep(8000);
+        w.Stop();
+        var sw = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+        lock (names)
+            foreach (var kv in names)
+                sw.WriteLine(FormatMac(kv.Key) + "\t" + (string.IsNullOrEmpty(kv.Value) ? "BLE " + FormatMac(kv.Key) : kv.Value));
+        sw.Flush();
+        return 0;
+    }
+
+    static bool Rt950Match(Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisement a)
+    {
+        if (a.LocalName == Rt950Name) return true;
+        foreach (Guid u in a.ServiceUuids) if (u == Rt950Service) return true;
+        byte[] name = Encoding.ASCII.GetBytes(Rt950Name);
+        foreach (var md in a.ManufacturerData)
+        {
+            byte[] b;
+            CryptographicBuffer.CopyToByteArray(md.Data, out b);
+            if (b == null || b.Length < name.Length) continue;
+            for (int i = 0; i + name.Length <= b.Length; i++)
+            {
+                int j = 0;
+                while (j < name.Length && b[i + j] == name[j]) j++;
+                if (j == name.Length) return true;
+            }
+        }
+        return false;
+    }
+
+    static int Rt950(string mac)
+    {
+        stdout = Console.OpenStandardOutput();
+        ulong addr;
+        if (mac != null)
+        {
+            addr = ParseMac(mac);
+        }
+        else
+        {
+            Event("info recherche du module " + Rt950Name + "...");
+            ulong[] found = { 0 };
+            var gate = new ManualResetEvent(false);
+            var w = new Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher();
+            w.ScanningMode = Windows.Devices.Bluetooth.Advertisement.BluetoothLEScanningMode.Active;
+            w.Received += (s, e) =>
+            {
+                if (Rt950Match(e.Advertisement)) { found[0] = e.BluetoothAddress; gate.Set(); }
+            };
+            w.Start();
+            bool got = gate.WaitOne(15000);
+            w.Stop();
+            if (!got)
+            {
+                Event("error poste introuvable : Service -> BT -> ON, et aucun autre appareil connecte au module ?");
+                return 1;
+            }
+            addr = found[0];
+        }
+
+        try
+        {
+            bleDevice = Wait(BluetoothLEDevice.FromBluetoothAddressAsync(addr), 15000);
+            if (bleDevice == null) { Event("error pas d'appareil BLE a cette adresse"); return 1; }
+            try
+            {
+                bleSession = Wait(GattSession.FromDeviceIdAsync(bleDevice.BluetoothDeviceId), 10000);
+                bleSession.MaintainConnection = true;
+            }
+            catch (Exception e) { Event("info session GATT : " + e.Message); }
+
+            GattDeviceServicesResult sr = null;
+            for (int i = 0; i < 4; i++)
+            {
+                sr = Wait(bleDevice.GetGattServicesForUuidAsync(Rt950Service, i < 2 ? BluetoothCacheMode.Uncached : BluetoothCacheMode.Cached), 15000);
+                if (sr.Status == GattCommunicationStatus.Success && sr.Services.Count > 0) break;
+                Thread.Sleep(800);
+            }
+            if (sr == null || sr.Services.Count == 0)
+            {
+                Event("error ce n'est pas le module du poste (service FFE0 absent)");
+                return 1;
+            }
+            GattDeviceService svc = sr.Services[0];
+            GattCharacteristicsResult cd = null;
+            for (int i = 0; i < 4; i++)
+            {
+                cd = Wait(svc.GetCharacteristicsForUuidAsync(Rt950Data, i < 2 ? BluetoothCacheMode.Uncached : BluetoothCacheMode.Cached), 10000);
+                if (cd.Characteristics.Count > 0) break;
+                Thread.Sleep(800);
+            }
+            if (cd == null || cd.Characteristics.Count == 0)
+            {
+                Event("error caracteristique FFE1 absente (" + (cd == null ? "?" : cd.Status.ToString()) + ")");
+                return 1;
+            }
+            GattCharacteristic data = cd.Characteristics[0];
+            GattCharacteristic control = null; // RT-950 seulement ; absente sur le RD-55
+            try
+            {
+                GattCharacteristicsResult cc = Wait(svc.GetCharacteristicsForUuidAsync(Rt950Control, BluetoothCacheMode.Uncached), 5000);
+                if (cc.Characteristics.Count > 0) control = cc.Characteristics[0];
+            }
+            catch (Exception) { }
+
+            data.ValueChanged += (c, e) =>
+            {
+                byte[] b;
+                CryptographicBuffer.CopyToByteArray(e.CharacteristicValue, out b);
+                if (b != null && b.Length > 0) Write(0, b, b.Length);
+            };
+            GattCommunicationStatus st = GattCommunicationStatus.Unreachable;
+            string why = "";
+            for (int i = 0; i < 5; i++)
+            {
+                try { st = Wait(data.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Notify), 10000); }
+                catch (Exception e) { why = e.Message; st = GattCommunicationStatus.Unreachable; }
+                if (st == GattCommunicationStatus.Success) break;
+                WaitConnected(4000);
+            }
+            if (st != GattCommunicationStatus.Success)
+            {
+                Event("error abonnement aux notifications refuse (" + st + (why.Length > 0 ? ", " + why : "") + ")");
+                return 1;
+            }
+
+            // le module perd les ecritures de 240 octets et plus : 202 au plus, taille eprouvee
+            int chunk = 20;
+            try { chunk = Math.Max(20, Math.Min((int)bleSession.MaxPduSize - 3, 202)); } catch (Exception) { }
+            Event("connected 0 rt950 " + chunk + " " + FormatMac(addr) + (control != null ? " ctl" : ""));
+
+            bleDevice.ConnectionStatusChanged += (d, o) =>
+            {
+                if (d.ConnectionStatus != BluetoothConnectionStatus.Disconnected) return;
+                // la session maintenue relance la connexion : on ne quitte que si elle ne revient pas
+                for (int i = 0; i < 20; i++)
+                {
+                    Thread.Sleep(500);
+                    if (d.ConnectionStatus == BluetoothConnectionStatus.Connected) return;
+                }
+                Event("closed 0");
+                Environment.Exit(0);
+            };
+
+            // Trames recues sur stdin : canal 0 -> FFE1 par morceaux (sans reponse, une ecriture
+            // a la fois : l'attente de son depart regle le debit) ; canal 4 -> FF31 (avec reponse).
+            Stream stdin = Console.OpenStandardInput();
+            byte[] hdr = new byte[5];
+            while (true)
+            {
+                if (!ReadFully(stdin, hdr, 5)) break;
+                int ch = hdr[0];
+                int len = (hdr[1] << 24) | (hdr[2] << 16) | (hdr[3] << 8) | hdr[4];
+                if (len < 0 || len > 1 << 20) break;
+                byte[] payload = new byte[len];
+                if (!ReadFully(stdin, payload, len)) break;
+                try
+                {
+                    if (ch == 0)
+                    {
+                        for (int o = 0; o < len; o += chunk)
+                        {
+                            int n = Math.Min(chunk, len - o);
+                            byte[] part = new byte[n];
+                            Array.Copy(payload, o, part, 0, n);
+                            GattCommunicationStatus ws = GattCommunicationStatus.Unreachable;
+                            for (int attempt = 0; attempt < 3; attempt++)
+                            {
+                                ws = Wait(data.WriteValueAsync(CryptographicBuffer.CreateFromByteArray(part), GattWriteOption.WriteWithoutResponse), 5000);
+                                if (ws == GattCommunicationStatus.Success) break;
+                                Thread.Sleep(30); // file d'ecriture pleine : on laisse passer un intervalle
+                            }
+                            if (ws != GattCommunicationStatus.Success) Event("error ecriture FFE1 : " + ws);
+                        }
+                    }
+                    else if (ch == 4 && control != null)
+                    {
+                        GattCommunicationStatus ws = Wait(control.WriteValueAsync(CryptographicBuffer.CreateFromByteArray(payload), GattWriteOption.WriteWithResponse), 5000);
+                        Event(ws == GattCommunicationStatus.Success ? "info controle ecrit" : "error controle : " + ws);
+                    }
+                    else if (ch == 4)
+                    {
+                        Event("info pas de caracteristique de commande (RD-55)");
+                    }
+                }
+                catch (Exception e) { Event("error envoi canal " + ch + " : " + e.Message); }
+            }
+            return 0;
+        }
+        finally
+        {
+            if (bleDevice != null) try { bleDevice.Dispose(); } catch (Exception) { }
+        }
     }
 
     // ------------------------------------------------------------------ Port serie (TNC KISS)

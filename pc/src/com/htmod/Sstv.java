@@ -492,7 +492,13 @@ final class Sstv {
                 double st = unitStart(unit);
                 if (filled < st + m.unitMs * MS + margin) return;
                 decodeUnit(unit, st);
+                boolean had = fitOk;
                 trackSync(unit, st);
+                if (!had && fitOk) {
+                    // premier calage sur les tops de ligne : les lignes deja tracees l'etaient sur le front du VIS,
+                    // qui peut etre decale de plus de 10 ms dans le souffle -> on les retrace
+                    for (int j = 0; j <= unit; j++) decodeUnit(j, unitStart(j));
+                }
                 unit++;
                 listener.onProgress(m, img, rowsDone());
             }
@@ -503,7 +509,7 @@ final class Sstv {
             Mode m = mode;
             int syncS = (int) Math.round(m.syncMs * MS);
             int pred = (int) Math.round(st + m.syncOffMs * MS);
-            int win = 6 * MS;
+            int win = (fitOk ? 6 : 15) * MS; // plus large tant que le calage n'est pas etabli
             int lo = Math.max(0, pred - win), hi = Math.min(buf.length - syncS - 1, pred + win);
             if (hi <= lo) return;
             int bestCount = -1, bestFirst = -1, bestLast = -1;

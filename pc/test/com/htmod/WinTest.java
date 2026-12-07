@@ -80,6 +80,42 @@ public class WinTest {
             check("radiosonde DFM09 523135 decodee apres passage par SBC (" + got.size() + " position(s))", dfmOk);
         }
 
+        // Vrais enregistrements M10 / M20 (radiosonde_auto_rx, rfhead.net/sondes/sonde_samples.tar.gz : I/Q 96 kHz
+        // demodule en FM, 8 s, audio complet) : une trame par seconde, en salves au milieu du souffle FM.
+        File td = new File(a.length > 1 ? a[1] : "test/data");
+        for (String[] t : new String[][]{{"m10_auto_rx_8s.wav", "M10", "803 2 10732"}, {"m20_auto_rx_8s.wav", "M20", "911-2-00269"}}) {
+            Wav w = Wav.read(new File(td, t[0]));
+            int n = 0;
+            for (Sondes.Fix f : new Sondes(w.rate).decode(w.pcm, w.pcm.length)) if (t[1].equals(f.type) && t[2].equals(f.id)) n++;
+            check("radiosonde " + t[1] + " " + t[2] + " sur enregistrement reel : " + n + " trame(s) sur 8", n >= 6);
+        }
+        // Balise 406 MHz reelle (sigidwiki, Epirbsignal.zip : I/Q 37,5 kHz, balise NZ 4016196C3F81FE0) demodulee en FM
+        // comme par le poste en audio plat (sans desaccentuation), propre puis avec souffle.
+        for (String fn : new String[]{"epirb_sigidwiki_plat.wav", "epirb_sigidwiki_plat_bruit.wav"}) {
+            Wav w = Wav.read(new File(td, fn));
+            boolean okB = false;
+            for (Sarsat.Frame f : new Sarsat(w.rate, 1400).decode(w.pcm, w.pcm.length)) if ("4016196C3F81FE0".equals(f.hexId)) okB = true;
+            check("balise SARSAT reelle 4016196C3F81FE0 en audio plat (" + fn + ")", okB);
+        }
+        // Sondes meteo domestiques 433 MHz : captures reelles de rtl_433_tests passees par une chaine AM de poste
+        // simulee (enveloppe, passe-bande 300-3100 Hz, 32 kHz) ; valeurs attendues = sorties de rtl_433.
+        for (String[] t : new String[][]{{"m433_oregon_thgr122n.wav", "Oregon-THGR122N", "-5.5"}, {"m433_hideki_ts04.wav", "Hideki-TS04", "-4.4"},
+                {"m433_nexus.wav", "Nexus-TH", "19.0"}, {"m433_lacrosse_tx141w.wav", "LaCrosse-TX141W", "6.7"}}) {
+            Wav w = Wav.read(new File(td, t[0]));
+            boolean okM = false;
+            for (Meteo433.Reading r : new Meteo433(w.rate).decode(w.pcm, w.pcm.length))
+                if (t[1].equals(r.model) && Math.abs(r.tempC - Double.parseDouble(t[2])) < 0.05) okM = true;
+            check("sonde meteo 433 " + t[1] + " " + t[2] + " °C (audio AM de poste simule)", okM);
+        }
+        // Echantillons de HTCommander (src/test/radiosonde_samples, MP3 convertis en WAV 32 kHz) : RS41-SG en vol,
+        // iMet-1 en vol (AFSK 1200 bauds), MRZ-H1 au sol (trames valides, pas encore de position GPS).
+        for (String[] t : new String[][]{{"rs41_htc_8s.wav", "RS41", "6"}, {"imet1_htc.wav", "iMet", "9"}, {"mrz_htc_8s.wav", "MRZ", "1"}}) {
+            Wav w = Wav.read(new File(td, t[0]));
+            int n = 0;
+            for (Sondes.Fix f : new Sondes(w.rate).decode(w.pcm, w.pcm.length)) if (t[1].equals(f.type)) n++;
+            check("radiosonde " + t[1] + " (echantillon HTCommander) : " + n + " trame(s)", n >= Integer.parseInt(t[2]));
+        }
+
         got.clear();
         runThroughRadio(s.pcm, "APRS", dec);
         Thread.sleep(800);

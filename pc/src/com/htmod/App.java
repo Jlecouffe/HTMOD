@@ -54,13 +54,18 @@ import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.SourceDataLine;
 import javax.swing.Box;
+import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
+import javax.swing.JCheckBox;
 import javax.swing.JCheckBoxMenuItem;
 import javax.swing.JComponent;
+import javax.swing.JComboBox;
+import javax.swing.DefaultListModel;
 import javax.swing.JDialog;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JLayeredPane;
+import javax.swing.JList;
 import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -69,6 +74,8 @@ import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.JTextArea;
+import javax.swing.JTextField;
+import javax.swing.JSplitPane;
 import javax.swing.ListSelectionModel;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
@@ -76,7 +83,7 @@ import javax.swing.border.EmptyBorder;
 import javax.swing.table.AbstractTableModel;
 
 public final class App implements Radio.Listener, Decoders.Listener {
-    static final String VERSION = "1.6";
+    static final String VERSION = "5.1";
 
     private final Preferences prefs = Preferences.userRoot().node("htmod");
     private final File bridgeExe;
@@ -89,6 +96,8 @@ public final class App implements Radio.Listener, Decoders.Listener {
     private Shack.Chip linkChip, modeChip;
     private JLabel modelLbl, statusLbl, channelLbl, deviceLbl;
     private Shack.Key connectKey, autoKey, sarsatKey, sondeKey;
+    /** Bascule d'ecoute APRS / POCSAG (un seul canal, double veille coupee). */
+    private Shack.Key[] listenKeys;
     private Shack.Switch listenSw, wavSw, muteAprsSw, webSw;
     private final JLabel webInfo = new JLabel();
     private final Shack.Key fwKey = new Shack.Key(Tr.t("AUTORISER DANS LE PARE-FEU")).font(Shack.bold(11.5f));
@@ -101,6 +110,17 @@ public final class App implements Radio.Listener, Decoders.Listener {
     private KissPanel kiss;
     private Shack.Key[] connModeKeys;
     private int connMode;
+    // Profils de connexion : postes enregistres (type + cible + nom + couleur + Utiliser)
+    private JPanel profilesRow;
+    private final java.util.List<Profile> profiles = new ArrayList<>();
+    private Color linkColor = Shack.CYAN; // couleur de la pastille de liaison (profil affiche, sinon cyan)
+    // profil connecte sur chaque type de liaison (0 = Benshi, 1 = TNC COM, 2 = RT-950) ; plusieurs types a la fois
+    private final java.util.Map<Integer, Profile> connectedByType = new java.util.HashMap<>();
+    private Profile shownProfile; // profil dont on affiche le detail (spectre / onglets)
+    /** RD-55 Pro / RT-950 Pro (firmware Sarsat) : liaison btlink et ses vues dediees. */
+    private Rt950 rt950;
+    private Rt950Panel rt950Panel;
+    private final Map<String, Component> tabStruts = new HashMap<>();
     private VfoPanel vfo;
     private SatPanel sats;
     private Transmitter transmitter;
@@ -112,8 +132,18 @@ public final class App implements Radio.Listener, Decoders.Listener {
     private InfoCard info;
     private JTextArea logArea;
     private final DetectionModel detections = new DetectionModel();
+    /** Onglet MÉTÉO 433 : sondes meteo domestiques (hors du tableau DÉCODAGES). */
+    private final Meteo433Panel meteo433 = new Meteo433Panel();
     private final AprsModel aprsModel = new AprsModel();
     private JLabel aprsHeader;
+    /** Tuile « messages reçus » de l'onglet APRS (miroir de celle du RT-950). */
+    private final AprsMsgModel aprsMsgModel = new AprsMsgModel();
+    private JLabel aprsMsgHeader;
+    /** Liste noire d'indicatifs de base (ON0ABT, …) ignorés dans tout l'APRS (trafic, messages, carte). */
+    private final java.util.Set<String> aprsIgnore = new java.util.TreeSet<>();
+    private JLabel aprsIgnoreLbl;
+    /** Télémétrie APRS : définitions par station (PARM/UNIT/EQNS) et décodage des trames « T# ». */
+    private final Telemetry telemetry = new Telemetry();
     private CardLayout views;
     private JPanel viewHost;
     private final Map<String, Shack.Key> tabs = new HashMap<>();
@@ -148,6 +178,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
         outDir = new File(new File(System.getProperty("user.home"), "Documents"), "HTMod");
         decoders = new Decoders(outDir, this);
         radio = new Radio(bridgeExe, this);
+        rt950 = new Rt950(bridgeExe);
         afsk = new Afsk1200(Decoders.SAMPLE_RATE, f -> onAx25(f, "audio"));
         // session WhatsApp hors de Documents (souvent synchronise par OneDrive) : ce sont les cles du compte
         String local = System.getenv("LOCALAPPDATA");
@@ -198,6 +229,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
         if (!bridgeExe.isFile()) log(Tr.t("ATTENTION : btbridge.exe introuvable (") + bridgeExe.getAbsolutePath() + ")");
         refreshDevices(false);
         restoreAprs();
+        restoreRt950();
         new Timer(1000, e -> refreshCounters()).start();
     }
 
@@ -269,29 +301,23 @@ public final class App implements Radio.Listener, Decoders.Listener {
         radioCard.add(specWell);
         radioCard.add(Box.createVerticalStrut(10));
         JPanel bottom = row();
-        deviceLbl = Shack.label(Tr.t("Poste ›"), Shack.mono(12f), Shack.AMBER);
-        deviceLbl.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        deviceLbl.setToolTipText(Tr.t("Choisir le poste parmi les appareils Bluetooth appairés"));
-        deviceLbl.addMouseListener(new MouseAdapter() {
-            @Override public void mouseClicked(MouseEvent e) { devicesMenu().show(deviceLbl, 0, deviceLbl.getHeight()); }
-        });
+        // Plus de bouton SE CONNECTER ni de boutons BLUETOOTH / PORT COM : la liaison passe entierement par
+        // les profils de connexion (pastilles ci-dessous, clic droit = Se connecter / Basculer / Utiliser).
+        deviceLbl = Shack.label(Tr.t("Aucune liaison"), Shack.mono(12f), Shack.AMBER);
         bottom.add(deviceLbl, BorderLayout.CENTER);
-        connectKey = new Shack.Key(Tr.t("SE CONNECTER")).primary().radius(12).font(Shack.bold(12.5f));
-        fix(connectKey, 150, 42);
-        connectKey.addActionListener(e -> toggleConnect());
-        bottom.add(connectKey, BorderLayout.EAST);
+        connectKey = new Shack.Key(Tr.t("SE CONNECTER")); // conserve pour l'etat interne, non affiche
         radioCard.add(bottom);
-        // Liaison : poste en Bluetooth, ou TNC KISS sur port COM (reception APRS)
         radioCard.add(Box.createVerticalStrut(8));
-        JPanel modeRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
-        modeRow.setOpaque(false);
-        modeRow.setAlignmentX(Component.LEFT_ALIGNMENT);
-        connModeKeys = Shack.choice(modeRow, new String[]{"BLUETOOTH", Tr.t("PORT COM")}, prefs.getInt("connMode", 0), this::setConnMode);
-        connModeKeys[0].setToolTipText(Tr.t("Le poste en Bluetooth (commandes, audio, TNC du poste)"));
-        connModeKeys[1].setToolTipText(Tr.t("Un TNC externe en mode KISS sur port série : réception APRS"));
-        for (Shack.Key k : connModeKeys) { k.setPreferredSize(new Dimension(120, 34)); k.font(Shack.bold(11.5f)); }
-        modeRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38));
-        radioCard.add(modeRow);
+
+        // Profils de connexion : pastilles colorees cliquables (charger + connecter) + bouton Nouveau
+        profilesRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 4));
+        profilesRow.setOpaque(false);
+        profilesRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        profilesRow.setBorder(new EmptyBorder(6, 0, 0, 0));
+        profilesRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 120));
+        radioCard.add(profilesRow);
+        loadProfiles();
+        rebuildProfilesRow();
 
         kiss = new KissPanel(bridgeExe, new KissPanel.Host() {
             @Override public void frame(byte[] f) { onAx25(f, "KISS"); }
@@ -299,7 +325,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
             @Override public void kissStatus(String text, boolean on) {
                 if (connMode != 1) return;
                 statusLbl.setText(text);
-                linkChip.set(on ? "KISS · " + kiss.port() : kiss.isActive() ? Tr.t("OUVERTURE…") : Tr.t("HORS LIGNE"), on ? Shack.CYAN : Shack.MUTED,
+                linkChip.set(on ? "KISS · " + kiss.port() : kiss.isActive() ? Tr.t("OUVERTURE…") : Tr.t("HORS LIGNE"), on ? linkColor : Shack.MUTED,
                         on ? Shack.TEXT2 : Shack.MUTED);
                 connectKey.setText(on || kiss.isActive() ? Tr.t("DÉCONNECTER") : Tr.t("SE CONNECTER"));
             }
@@ -314,8 +340,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
         radioCard.add(st);
         add(col, radioCard);
         connMode = -1;
-        setConnMode(prefs.getInt("connMode", 0));
-        if (connMode == 1 && prefs.getBoolean("kissOn", false)) SwingUtilities.invokeLater(this::toggleConnect); // port ouvert a la fermeture
+        setConnMode(0); // affichage par defaut : carte / Benshi ; la connexion se fait via les profils
 
         // Reception
         col.add(left(Shack.section(Tr.t("Réception"))));
@@ -335,6 +360,15 @@ public final class App implements Radio.Listener, Decoders.Listener {
         modeChip = new Shack.Chip();
         r3.add(modeChip);
         rx.add(r3);
+        rx.add(Box.createVerticalStrut(10));
+        JPanel r4 = new JPanel(new GridLayout(1, 2, 8, 0));
+        r4.setOpaque(false);
+        r4.setAlignmentX(Component.LEFT_ALIGNMENT);
+        listenKeys = Shack.choice(r4, new String[]{"APRS", "POCSAG"}, -1, this::switchListen);
+        listenKeys[0].setToolTipText(Tr.t("Écouter seulement le canal APRS (coupe le POCSAG et la double veille)"));
+        listenKeys[1].setToolTipText(Tr.t("Écouter seulement le canal POCSAG (coupe l'APRS et la double veille)"));
+        r4.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
+        rx.add(r4);
         add(col, rx);
 
         // Mode de decodage
@@ -456,9 +490,10 @@ public final class App implements Radio.Listener, Decoders.Listener {
         main.setOpaque(false);
         main.setBorder(new EmptyBorder(6, 6, 18, 20));
 
-        JPanel tabBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        // WrapFlow : replie les onglets sur plusieurs lignes visibles quand la fenetre retrecit
+        JPanel tabBar = new JPanel(new Shack.WrapFlow(FlowLayout.LEFT, 0, 4));
         tabBar.setOpaque(false);
-        tabBar.setBorder(new EmptyBorder(0, 0, 10, 0));
+        tabBar.setBorder(new EmptyBorder(0, 0, 6, 0));
         views = new CardLayout();
         viewHost = new JPanel(views);
         viewHost.setOpaque(false);
@@ -466,11 +501,13 @@ public final class App implements Radio.Listener, Decoders.Listener {
         // Carte
         map = new MapPanel(new File(outDir, "tiles"));
         map.logSink = this::log;
+        map.me = this::myPosition;
         info = new InfoCard();
         map.setOnSelect(m -> SwingUtilities.invokeLater(() -> info.show(m)));
         addView(tabBar, "CARTE", Shack.PIN, mapView());
 
         // APRS
+        loadIgnore();
         JTable aprsTable = new JTable(aprsModel);
         Shack.styleTable(aprsTable, 0, 1, 3);
         aprsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
@@ -488,14 +525,43 @@ public final class App implements Radio.Listener, Decoders.Listener {
             }
         });
         aprsHeader = Shack.label(Tr.t("0 paquet"), Shack.mono(11f), Shack.MUTED);
+        installIgnorePopup(aprsTable, v -> aprsModel.get(aprsTable.convertRowIndexToModel(v)).name);
         aprsTx = new AprsTxPanel(new AprsTxPanel.Host() {
             @Override public Radio radio() { return radio; }
             @Override public void log(String s) { App.this.log(s); }
             @Override public void sent(byte[] f) { onAx25(f, Tr.t("ÉMIS")); }
         });
+        // Tuile « messages reçus » (comme le RT-950) : les messages APRS texte entendus.
+        JTable aprsMsgTable = new JTable(aprsMsgModel);
+        Shack.styleTable(aprsMsgTable, 0, 1, 2, 3);
+        aprsMsgTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        int[] mw = {96, 130, 130, 55, 480};
+        for (int i = 0; i < mw.length; i++) aprsMsgTable.getColumnModel().getColumn(i).setPreferredWidth(mw[i]);
+        aprsMsgHeader = Shack.label(Tr.t("0 message"), Shack.mono(11f), Shack.MUTED);
+        installIgnorePopup(aprsMsgTable, v -> (String) aprsMsgModel.getValueAt(aprsMsgTable.convertRowIndexToModel(v), 1));
+        JSplitPane aprsSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT,
+                tableView(Tr.t("TRAFIC APRS"), aprsHeader, aprsTable),
+                tableView(Tr.t("MESSAGES REÇUS"), aprsMsgHeader, aprsMsgTable));
+        aprsSplit.setOpaque(false);
+        aprsSplit.setBorder(null);
+        aprsSplit.setDividerSize(10);
+        aprsSplit.setResizeWeight(0.68);
+        // Barre : gestion de la liste noire d'indicatifs (clic droit sur une ligne = ajout rapide).
+        JPanel aprsBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        aprsBar.setOpaque(false);
+        aprsBar.setBorder(new EmptyBorder(0, 2, 8, 0));
+        Shack.Key ignoreKey = new Shack.Key(Tr.t("INDICATIFS IGNORÉS…")).font(Shack.bold(11.5f));
+        ignoreKey.setPreferredSize(new Dimension(190, 32));
+        ignoreKey.setToolTipText(Tr.t("Indicatifs à ne plus décoder ni afficher (clic droit sur une ligne pour en ajouter un)"));
+        ignoreKey.addActionListener(e -> editIgnoreList());
+        aprsBar.add(ignoreKey);
+        aprsIgnoreLbl = Shack.label("", Shack.mono(11f), Shack.MUTED);
+        aprsBar.add(aprsIgnoreLbl);
+        aprsIgnoreLbl.setText(aprsIgnore.isEmpty() ? Tr.t("aucun indicatif ignoré") : aprsIgnore.size() + Tr.t(" ignoré(s)"));
         JPanel aprsView = new JPanel(new BorderLayout(14, 0));
         aprsView.setOpaque(false);
-        aprsView.add(tableView(Tr.t("TRAFIC APRS"), aprsHeader, aprsTable), BorderLayout.CENTER);
+        aprsView.add(aprsBar, BorderLayout.NORTH);
+        aprsView.add(aprsSplit, BorderLayout.CENTER);
         aprsView.add(aprsTx, BorderLayout.EAST);
         addView(tabBar, "APRS", Shack.LIST, aprsView);
 
@@ -516,6 +582,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
             }
         });
         addView(tabBar, "DÉCODAGES", Shack.TARGET, tableView(Tr.t("SARSAT & RADIOSONDES"), Shack.label("", Shack.mono(11f), Shack.MUTED), detTable));
+        addView(tabBar, "MÉTÉO 433", Shack.THERMO, meteo433);
 
         // Spectre audio : calcule en coulisse pour le mini-spectre de la carte RADIO
         waterfall = new WaterfallPanel();
@@ -590,33 +657,99 @@ public final class App implements Radio.Listener, Decoders.Listener {
         logWell.add(Shack.scroll(logArea));
         addView(tabBar, "JOURNAL", Shack.WAVE, logWell);
 
+        // RD-55 Pro / RT-950 Pro (firmware Sarsat) : ses propres catégories, montrées seules
+        // quand ce poste est choisi dans la carte RADIO (miroir de son appli Android)
+        rt950Panel = new Rt950Panel(rt950, map, new Rt950Panel.Host() {
+            @Override public void log(String s) { App.this.log(s); }
+            @Override public void linkChanged(boolean connected, String chipText) {
+                if (connMode != 2) return;
+                linkChip.set(chipText, connected ? linkColor : Shack.MUTED, connected ? Shack.TEXT2 : Shack.MUTED);
+                statusLbl.setText(connected ? Tr.t("Connecté au poste") : chipText);
+                connectKey.setText(rt950.isRunning() ? Tr.t("DÉCONNECTER") : Tr.t("SE CONNECTER"));
+            }
+            @Override public void aprsStation(String src, double lat, double lon, char symT, char symC, String sub, String via) {
+                logRt950Station(src, lat, lon, symT, symC, sub, via);
+            }
+            @Override public java.util.List<SatCatalog.Sat> satellites() {
+                return sats != null ? sats.catalogSats() : new java.util.ArrayList<>();
+            }
+            @Override public String refreshSatellites() {
+                return sats != null ? sats.refreshCatalog() : "";
+            }
+        });
+        rt950.setListener(rt950Panel);
+        addView(tabBar, "950ETAT", Tr.t("ÉTAT"), Shack.WAVE, rt950Panel.view("ETAT"));
+        addView(tabBar, "950ECRAN", Tr.t("ÉCRAN"), Shack.AB, rt950Panel.view("ECRAN"));
+        addView(tabBar, "950DEC", Tr.t("DÉCODEURS"), Shack.TARGET, rt950Panel.view("DEC"));
+        addView(tabBar, "950APRS", "APRS", Shack.LIST, rt950Panel.view("APRS"));
+        addView(tabBar, "950POCSAG", "POCSAG", Shack.PAGER, rt950Panel.view("POCSAG"));
+        addView(tabBar, "950SSTV", "SSTV", Shack.PICTURE, rt950Panel.view("SSTV"));
+        addView(tabBar, "950PHOTO", Tr.t("PHOTO"), Shack.PICTURE, rt950Panel.view("PHOTO"));
+        addView(tabBar, "950CANAUX", Tr.t("CANAUX"), Shack.BARS, rt950Panel.view("CANAUX"));
+        addView(tabBar, "950HF", "HF", Shack.WAVE, rt950Panel.view("HF"));
+        addView(tabBar, "950SAT", Tr.t("SAT"), Shack.GLOBE, rt950Panel.view("SAT"));
+
         main.add(tabBar, BorderLayout.NORTH);
         main.add(viewHost, BorderLayout.CENTER);
-        selectTab(prefs.get("tab", "CARTE"));
+        showRt950Tabs(connMode == 2);
         return main;
     }
 
     private void addView(JPanel tabBar, String name, Shack.Icon icon, JComponent view) {
-        Shack.Key k = new Shack.Key(Tr.t(name)).icon(icon, Shack.TEXT2).font(Shack.tracked(Shack.bold(11f), 0.04f));
+        addView(tabBar, name, Tr.t(name), icon, view);
+    }
+
+    private void addView(JPanel tabBar, String name, String label, Shack.Icon icon, JComponent view) {
+        Shack.Key k = new Shack.Key(label).icon(icon, Shack.TEXT2).font(Shack.tracked(Shack.bold(11f), 0.04f));
         k.setPreferredSize(new Dimension(k.getPreferredSize().width - 4, 40));
         k.addActionListener(e -> selectTab(name));
         tabs.put(name, k);
         tabBar.add(k);
-        tabBar.add(Box.createHorizontalStrut(5));
+        Component strut = Box.createHorizontalStrut(5);
+        tabBar.add(strut);
+        tabStruts.put(name, strut);
         viewHost.add(view, name);
     }
 
     private void selectTab(String name) {
-        if (!tabs.containsKey(name)) name = "CARTE";
+        if (!tabs.containsKey(name)) name = connMode == 2 ? "950ETAT" : "CARTE";
         for (Map.Entry<String, Shack.Key> e : tabs.entrySet()) e.getValue().setSelected(e.getKey().equals(name));
         views.show(viewHost, name);
         prefs.put("tab", name);
+        // l'écran et l'image SSTV du RT-950 ne sont tirés que quand leur vue est visible
+        if (rt950Panel != null) rt950Panel.viewShown(name.startsWith("950") ? name.substring(3) : "");
     }
 
     private JComponent mapView() {
         Shack.Well well = new Shack.Well(14);
         well.setLayout(new BorderLayout());
         well.setBorder(new EmptyBorder(1, 1, 1, 1));
+        // Barre de recherche d'indicatif (haut gauche) : isole toutes les SSID d'un indicatif (F4DVK -> -2, -3, -4…)
+        JTextField callSearch = new JTextField();
+        callSearch.setFont(Shack.mono(13f));
+        callSearch.setBackground(Shack.WELL);
+        callSearch.setForeground(Shack.TEXT);
+        callSearch.setCaretColor(Shack.TEXT);
+        callSearch.setBorder(new EmptyBorder(3, 4, 3, 4));
+        callSearch.setToolTipText(Tr.t("Isoler un indicatif : tape F4DVK pour n'afficher que F4DVK, F4DVK-2, -3, -4… (vide = tout)"));
+        callSearch.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            private void upd() { map.setCallFilter(callSearch.getText()); }
+            @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { upd(); }
+            @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { upd(); }
+            @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { upd(); }
+        });
+        Shack.Key searchClear = new Shack.Key("×").font(Shack.bold(15f));
+        searchClear.setPreferredSize(new Dimension(26, 26));
+        searchClear.setToolTipText(Tr.t("Effacer le filtre"));
+        searchClear.addActionListener(e -> callSearch.setText(""));
+        JPanel searchBox = new JPanel(new BorderLayout(4, 0));
+        searchBox.setBackground(Shack.CARD_BOT);
+        searchBox.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(Shack.EDGE, 1), new EmptyBorder(3, 8, 3, 4)));
+        searchBox.add(Shack.label("INDICATIF", Shack.tracked(Shack.mono(10f), 0.12f), Shack.MUTED), BorderLayout.WEST);
+        searchBox.add(callSearch, BorderLayout.CENTER);
+        searchBox.add(searchClear, BorderLayout.EAST);
+
         JLayeredPane layers = new JLayeredPane() {
             @Override public void doLayout() {
                 int w = getWidth(), h = getHeight();
@@ -628,6 +761,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
                     c.setBounds(x, 12, d.width, d.height);
                     x -= 8;
                 }
+                searchBox.setBounds(12, 12, Math.min(230, Math.max(140, w - 24)), 32);
                 Dimension d = info.getPreferredSize();
                 info.setBounds(12, h - d.height - 34, Math.min(d.width, w - 24), d.height);
             }
@@ -657,8 +791,47 @@ public final class App implements Radio.Listener, Decoders.Listener {
             prefs.putBoolean("mapWind", wind.isOn());
         });
         if (prefs.getBoolean("mapWind", false)) { wind.setOn(true); windKey.setSelected(true); }
+        CoverageLayer cov = new CoverageLayer(map);
+        map.setCoverage(cov);
+        Shack.Key covKey = smallKey(Tr.t("COUV"), Tr.t("Couverture APRS (enveloppe des stations les plus éloignées)"));
+        covKey.setPreferredSize(new Dimension(70, 42));
+        covKey.addActionListener(e -> {
+            cov.setOn(!cov.isOn());
+            covKey.setSelected(cov.isOn());
+            prefs.putBoolean("mapCoverage", cov.isOn());
+        });
+        if (prefs.getBoolean("mapCoverage", false)) { cov.setOn(true); covKey.setSelected(true); }
+        // stations FT8 entendues par le RT-950 (epingles violettes), case a cote de COUV
+        Shack.Key ft8Key = smallKey(Tr.t("FT8"), Tr.t("Stations FT8 entendues par le poste RT-950 (carré locator → carte)"));
+        ft8Key.setPreferredSize(new Dimension(70, 42));
+        ft8Key.addActionListener(e -> {
+            map.setFt8Shown(!map.ft8Shown());
+            ft8Key.setSelected(map.ft8Shown());
+            prefs.putBoolean("mapFt8", map.ft8Shown());
+        });
+        if (prefs.getBoolean("mapFt8", false)) { map.setFt8Shown(true); ft8Key.setSelected(true); }
+        // filtres a cocher par radio : points et couverture du RT-660, du RT-950, ou des deux
+        Shack.Key k660 = smallKey("RT-660", Tr.t("Afficher les points entendus par le RT-660 (Benshi) et les décodeurs du PC"));
+        Shack.Key k950 = smallKey("RT-950", Tr.t("Afficher les points entendus par le poste RT-950 Pro (épingles ambre)"));
+        k660.setPreferredSize(new Dimension(84, 42));
+        k950.setPreferredSize(new Dimension(84, 42));
+        k660.setSelected(prefs.getBoolean("mapSrc660", true));
+        k950.setSelected(prefs.getBoolean("mapSrc950", true));
+        map.setSourceShown(0, k660.isSelected());
+        map.setSourceShown(1, k950.isSelected());
+        k660.addActionListener(e -> {
+            k660.setSelected(!k660.isSelected());
+            map.setSourceShown(0, k660.isSelected());
+            prefs.putBoolean("mapSrc660", k660.isSelected());
+        });
+        k950.addActionListener(e -> {
+            k950.setSelected(!k950.isSelected());
+            map.setSourceShown(1, k950.isSelected());
+            prefs.putBoolean("mapSrc950", k950.isSelected());
+        });
         // de droite a gauche
-        for (Shack.Key k : new Shack.Key[]{plus, minus, fit, night, topo, windKey}) layers.add(k, JLayeredPane.PALETTE_LAYER);
+        for (Shack.Key k : new Shack.Key[]{plus, minus, fit, night, topo, windKey, covKey, ft8Key, k950, k660}) layers.add(k, JLayeredPane.PALETTE_LAYER);
+        layers.add(searchBox, JLayeredPane.MODAL_LAYER);
         layers.add(info, JLayeredPane.MODAL_LAYER);
         well.add(layers);
         return well;
@@ -715,6 +888,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
         JPopupMenu m = new JPopupMenu();
         m.add(item(Tr.t("Décoder un WAV SARSAT…"), () -> decodeWav(Decoders.MODE_SARSAT)));
         m.add(item(Tr.t("Décoder un WAV radiosonde…"), () -> decodeWav(Decoders.MODE_SONDE)));
+        m.add(item(Tr.t("Décoder un WAV sonde météo 433…"), () -> decodeWav(Decoders.MODE_METEO433)));
         m.add(item(Tr.t("Décoder un WAV APRS…"), () -> decodeWav(-1)));
         m.add(item(Tr.t("Décoder un WAV POCSAG…"), () -> decodeWav(-2)));
         m.addSeparator();
@@ -730,6 +904,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
             map.clear();
             aprsModel.clear();
             detections.clear();
+            meteo433.clear();
             refreshCounters();
         }));
         JCheckBoxMenuItem tnc = new JCheckBoxMenuItem(Tr.t("APRS : démodulateur logiciel en plus du TNC"), prefs.getBoolean("swAprs", true));
@@ -804,6 +979,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
             m.add(i);
         }
         m.addSeparator();
+        m.add(item(Tr.t("Rechercher et appairer un poste…"), this::scanAndPair));
         m.add(item(Tr.t("Actualiser la liste"), () -> refreshDevices(true)));
         m.add(item(Tr.t("Ouvrir les paramètres Bluetooth de Windows"), () -> {
             try { Desktop.getDesktop().browse(new URI("ms-settings:bluetooth")); } catch (Exception ignore) {}
@@ -811,9 +987,67 @@ public final class App implements Radio.Listener, Decoders.Listener {
         return m;
     }
 
+    /** Recherche les postes Bluetooth a proximite, puis propose d'appairer un poste non encore appaire. */
+    private void scanAndPair() {
+        log(Tr.t("Recherche de postes Bluetooth à proximité… (~10 s ; allumez le poste et mettez-le en mode appairage)"));
+        new Thread(() -> {
+            final List<Radio.Device> found;
+            try {
+                found = Radio.scanDevices(bridgeExe);
+            } catch (Exception e) {
+                log(Tr.t("Recherche Bluetooth impossible : ") + e.getMessage());
+                return;
+            }
+            List<Radio.Device> fresh = new ArrayList<>();
+            for (Radio.Device d : found) if (!d.paired) fresh.add(d);
+            SwingUtilities.invokeLater(() -> {
+                if (fresh.isEmpty()) {
+                    String msg = found.isEmpty()
+                            ? Tr.t("Aucun appareil Bluetooth détecté. Vérifiez que le Bluetooth est activé et que le poste est en mode appairage.")
+                            : Tr.t("Aucun nouveau poste : tous les appareils détectés sont déjà appairés.");
+                    log(msg);
+                    JOptionPane.showMessageDialog(frame, msg, Tr.t("Appairage Bluetooth"), JOptionPane.INFORMATION_MESSAGE);
+                    return;
+                }
+                Radio.Device[] arr = fresh.toArray(new Radio.Device[0]);
+                Radio.Device choice = (Radio.Device) JOptionPane.showInputDialog(frame,
+                        Tr.t("Postes détectés à proximité. Choisissez celui à appairer :"),
+                        Tr.t("Appairage Bluetooth"), JOptionPane.QUESTION_MESSAGE, null, arr, arr[0]);
+                if (choice != null) pairSelected(choice);
+            });
+        }, "htmod-scan").start();
+    }
+
+    private void pairSelected(Radio.Device d) {
+        log(Tr.t("Appairage de ") + d.name + " (" + d.mac + ")…");
+        new Thread(() -> {
+            final String res;
+            try {
+                res = Radio.pairDevice(bridgeExe, d.mac);
+            } catch (Exception e) {
+                log(Tr.t("Appairage impossible : ") + e.getMessage());
+                return;
+            }
+            SwingUtilities.invokeLater(() -> {
+                if (res.startsWith("OK")) {
+                    log(Tr.t("Poste appairé : ") + d.name);
+                    prefs.put("mac", d.mac);
+                    refreshDevices(true);
+                    selectDevice(d);
+                } else {
+                    log(Tr.t("Échec de l'appairage : ") + res);
+                    JOptionPane.showMessageDialog(frame,
+                            Tr.t("Échec de l'appairage de ") + d.name + " : " + res
+                                    + Tr.t("\n\nVérifiez que le poste est allumé et en mode appairage, puis réessayez."),
+                            Tr.t("Appairage Bluetooth"), JOptionPane.WARNING_MESSAGE);
+                }
+            });
+        }, "htmod-pair").start();
+    }
+
     private void help() {
         JOptionPane.showMessageDialog(frame,
-                Tr.t("1. Appairez le poste dans Paramètres Windows > Bluetooth (une seule fois).\n")
+                Tr.t("1. Appairez le poste (une seule fois) : Poste › Rechercher et appairer un poste, ou Paramètres Windows > Bluetooth.\n")
                         + Tr.t("2. Coupez le Bluetooth du téléphone : le poste n'accepte qu'une connexion.\n")
                         + Tr.t("3. Choisissez le poste (Poste ›) et cliquez sur SE CONNECTER.\n")
                         + Tr.t("   RT-660 : commandes en BLE et audio en Bluetooth classique, comme Radtel Tools.\n")
@@ -843,21 +1077,24 @@ public final class App implements Radio.Listener, Decoders.Listener {
         sarsatKey.setSelected(f == Decoders.MODE_SARSAT);
         sondeKey.setSelected(f == Decoders.MODE_SONDE);
         int m = decoders.effectiveMode(channelName);
+        meteo433.setActive(m == Decoders.MODE_METEO433 && !sweeping,
+                f != Decoders.MODE_NONE && Decoders.modeFor(channelName) == Decoders.MODE_METEO433);
         if (sweeping) modeChip.set(Tr.t("BALAYAGE BANDSCOPE · DÉCODAGES EN PAUSE"), Shack.AMBER, Shack.TEXT);
         else if (m == Decoders.MODE_NONE) modeChip.set(Tr.t("APRS SEUL · SARSAT/SONDES EN ATTENTE"), Shack.CYAN, Shack.TEXT2);
         else if (m == Decoders.MODE_SARSAT) modeChip.set(Tr.t("DÉCODAGE SARSAT") + (f != 0 ? Tr.t(" (FORCÉ)") : ""), Shack.RED, Shack.TEXT);
+        else if (m == Decoders.MODE_METEO433) modeChip.set(Tr.t("DÉCODAGE SONDES MÉTÉO 433 MHz"), Shack.AMBER, Shack.TEXT);
         else modeChip.set(Tr.t("DÉCODAGE RADIOSONDE") + (f != 0 ? Tr.t(" (FORCÉ)") : ""), Shack.GREEN, Shack.TEXT);
     }
 
     private void updateLink(boolean on, String text) {
-        linkChip.set(text, on ? Shack.CYAN : Shack.MUTED, on ? Shack.TEXT2 : Shack.MUTED);
+        linkChip.set(text, on ? linkColor : Shack.MUTED, on ? Shack.TEXT2 : Shack.MUTED);
         connectKey.setText(on || reconnectTimer != null || radio.isRunning() ? Tr.t("DÉCONNECTER") : Tr.t("SE CONNECTER"));
     }
 
     private void selectDevice(Radio.Device d) {
         device = d;
         prefs.put("mac", d.mac);
-        if (connMode != 1) modelLbl.setText(d.name);
+        if (connMode == 0) modelLbl.setText(d.name);    // les autres modes gardent leur titre
         deviceLbl.setText(d.mac + "  ›");
     }
 
@@ -893,34 +1130,418 @@ public final class App implements Radio.Listener, Decoders.Listener {
                 || s.contains("DB50");
     }
 
-    /** Liaison choisie dans la carte RADIO : 0 = poste en Bluetooth, 1 = TNC KISS sur port COM. */
+    // ------------------------------------------------------------------ Profils de connexion
+
+    /** Profil de connexion : un poste enregistre. type : 0 = Benshi (Bluetooth), 1 = TNC KISS (port COM), 2 = RT-950 / RD-55.
+     *  target = adresse MAC (Benshi/RT-950) ou nom de port COM (TNC KISS). use = alimente la carte/APRS/POCSAG en arriere-plan. */
+    private static final class Profile {
+        final String name, target;
+        final int color;   // RGB
+        final int type;    // 0 = Benshi, 1 = TNC KISS (port COM), 2 = RT-950 / RD-55
+        boolean use = true;
+        Profile(String name, String target, int color, int type, boolean use) {
+            this.name = name; this.target = target; this.color = color; this.type = type; this.use = use;
+        }
+    }
+
+    private void loadProfiles() {
+        profiles.clear();
+        for (String line : prefs.get("profiles", "").split("\n")) {
+            if (line.isEmpty()) continue;
+            String[] f = line.split("\t", -1);
+            if (f.length >= 4) try {
+                boolean use = f.length < 5 || !"0".equals(f[4]);
+                profiles.add(new Profile(f[0], f[1], Integer.parseInt(f[2]), Integer.parseInt(f[3]), use));
+            } catch (NumberFormatException ignore) {}
+        }
+    }
+
+    private void saveProfiles() {
+        StringBuilder sb = new StringBuilder();
+        for (Profile p : profiles) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(p.name.replace('\t', ' ').replace('\n', ' ')).append('\t').append(p.target)
+              .append('\t').append(p.color).append('\t').append(p.type).append('\t').append(p.use ? 1 : 0);
+        }
+        prefs.put("profiles", sb.toString());
+    }
+
+    private static String typeLabel(int type) {
+        return type == 1 ? Tr.t("TNC KISS (port COM)") : type == 2 ? "RT-950 / RD-55" : "Benshi (Bluetooth)";
+    }
+
+    /** (Re)construit la rangee de pastilles : bouton « Nouveau » + une pastille par profil (état connecté / affiché). */
+    private void rebuildProfilesRow() {
+        profilesRow.removeAll();
+        Shack.Key add = new Shack.Key(Tr.t("+ NOUVEAU")).radius(10).font(Shack.bold(11f));
+        add.setPreferredSize(new Dimension(108, 30));
+        add.setToolTipText(Tr.t("Enregistrer un poste comme profil, puis clic droit : Se connecter / Basculer / Utiliser"));
+        add.addActionListener(e -> newProfileDialog());
+        profilesRow.add(add);
+        for (Profile p : profiles) {
+            Color c = new Color(p.color);
+            boolean connected = connectedByType.get(p.type) == p; // profil actif sur sa liaison
+            boolean shown = p == shownProfile;
+            String label = (connected ? "● " : "○ ") + p.name;
+            Shack.Key chip = new Shack.Key(label).radius(10).font(Shack.bold(11f)).selectedColor(c);
+            chip.setSelected(connected || shown);
+            chip.setPreferredSize(new Dimension(Math.max(74, label.length() * 8 + 26), 30));
+            chip.setToolTipText(typeLabel(p.type) + (p.target.isEmpty() ? "" : " · " + p.target)
+                    + (connected ? Tr.t(" · connecté") : "") + (p.use ? Tr.t(" · utilisé") : Tr.t(" · non utilisé"))
+                    + Tr.t("  (clic = afficher · clic droit = menu)"));
+            chip.addMouseListener(new MouseAdapter() {
+                @Override public void mouseClicked(MouseEvent e) {
+                    if (SwingUtilities.isRightMouseButton(e)) profileMenu(p, chip, e.getX(), e.getY());
+                    else basculer(p);
+                }
+            });
+            profilesRow.add(chip);
+        }
+        profilesRow.revalidate();
+        profilesRow.repaint();
+    }
+
+    /** Menu clic droit d'un profil : Se connecter / Déconnecter, Basculer, Utiliser oui/non, Supprimer. */
+    private void profileMenu(Profile p, Component invoker, int x, int y) {
+        boolean connected = connectedByType.get(p.type) == p;
+        JPopupMenu m = new JPopupMenu();
+        m.add(item(connected ? Tr.t("Déconnecter") : Tr.t("Se connecter"),
+                () -> { if (connected) disconnectProfile(p); else connectProfile(p); }));
+        m.add(item(Tr.t("Basculer (afficher ce poste)"), () -> basculer(p)));
+        m.add(item(p.use ? Tr.t("Utiliser : oui  →  passer à non") : Tr.t("Utiliser : non  →  passer à oui"),
+                () -> { p.use = !p.use; saveProfiles(); rebuildProfilesRow(); }));
+        m.addSeparator();
+        m.add(item(Tr.t("Supprimer « ") + p.name + " »", () -> {
+            disconnectProfile(p);
+            profiles.remove(p);
+            saveProfiles();
+            rebuildProfilesRow();
+        }));
+        m.show(invoker, x, y);
+    }
+
+    /** Connecte le profil (liaison de son type). Un seul profil par type à la fois (étape 1). */
+    private void connectProfile(Profile p) {
+        Profile prev = connectedByType.get(p.type);
+        if (prev != null && prev != p) disconnectProfile(prev);
+        linkColor = new Color(p.color);
+        connectedByType.put(p.type, p);
+        if (p.type == 2) {
+            if (rt950.isRunning()) rt950.stop();
+            if (p.target != null && !p.target.isEmpty()) rt950.start(p.target); else rt950.start();
+        } else if (p.type == 1) {
+            String err = kiss.connect(p.target);
+            if (err != null) { JOptionPane.showMessageDialog(frame, err, "TNC KISS", JOptionPane.WARNING_MESSAGE); connectedByType.remove(1); }
+            else prefs.putBoolean("kissOn", true);
+        } else {
+            if (radio.isRunning() || reconnectTimer != null) { userDisconnect = true; stopReconnect(); radio.disconnect(); }
+            selectDevice(new Radio.Device(p.target, p.name));
+            userDisconnect = false;
+            doConnect(p.target);
+        }
+        log(Tr.t("Profil connecté : ") + p.name + " (" + typeLabel(p.type) + ")");
+        basculer(p);
+        rebuildProfilesRow();
+    }
+
+    /** Déconnecte le profil (liaison de son type) s'il est bien celui connecté sur ce type. */
+    private void disconnectProfile(Profile p) {
+        if (connectedByType.get(p.type) != p) return;
+        if (p.type == 2) rt950.stop();
+        else if (p.type == 1) { kiss.disconnect(); prefs.putBoolean("kissOn", false); }
+        else { userDisconnect = true; stopReconnect(); radio.disconnect(); }
+        connectedByType.remove(p.type);
+        log(Tr.t("Profil déconnecté : ") + p.name);
+        refreshShownStatus();
+        rebuildProfilesRow();
+    }
+
+    /** Affiche le détail de ce profil (onglets / spectre de son type) sans toucher aux autres liaisons. */
+    private void basculer(Profile p) {
+        shownProfile = p;
+        setConnMode(p.type);
+        rebuildProfilesRow();
+    }
+
+    /** Fenetre « Nouveau » : liste des appareils (appaires Windows + scan BLE ~8 s), nom, mode, couleur. */
+    private void newProfileDialog() {
+        JDialog dlg = new JDialog(frame, Tr.t("Nouveau profil de connexion"), true);
+        JPanel content = new JPanel(new BorderLayout(8, 8));
+        content.setBackground(Shack.BG);
+        content.setBorder(new EmptyBorder(12, 12, 12, 12));
+
+        JLabel scanLbl = Shack.label(Tr.t("Appareils appairés + recherche BLE (~8 s)…"), Shack.mono(12f), Shack.MUTED);
+        content.add(scanLbl, BorderLayout.NORTH);
+
+        DefaultListModel<Radio.Device> model = new DefaultListModel<>();
+        JList<Radio.Device> list = new JList<>(model);
+        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        list.setBackground(Shack.WELL);
+        list.setForeground(Shack.TEXT);
+        list.setFont(Shack.mono(12f));
+        JScrollPane sp = new JScrollPane(list);
+        sp.setPreferredSize(new Dimension(380, 180));
+        content.add(sp, BorderLayout.CENTER);
+
+        JPanel south = new JPanel();
+        south.setOpaque(false);
+        south.setLayout(new BoxLayout(south, BoxLayout.Y_AXIS));
+
+        JPanel nameRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        nameRow.setOpaque(false);
+        nameRow.add(Shack.label(Tr.t("Nom :"), Shack.mono(12f), Shack.MUTED));
+        JTextField nameField = new JTextField(14);
+        nameRow.add(nameField);
+        south.add(nameRow);
+
+        JPanel modeRow2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        modeRow2.setOpaque(false);
+        JCheckBox rt950Check = new JCheckBox(Tr.t("RT-950 / RD-55 (BLE WX_UART2BLE)"));
+        rt950Check.setOpaque(false);
+        rt950Check.setForeground(Shack.TEXT2);
+        rt950Check.setFont(Shack.body(12f));
+        rt950Check.setToolTipText(Tr.t("Cocher pour un RD-55 Pro / RT-950 Pro : liaison BLE dédiée (handshake WX_UART2BLE), pas du Bluetooth classique"));
+        JCheckBox comCheck = new JCheckBox(Tr.t("TNC KISS (port COM)"));
+        comCheck.setOpaque(false);
+        comCheck.setForeground(Shack.TEXT2);
+        comCheck.setFont(Shack.body(12f));
+        comCheck.setToolTipText(Tr.t("Cocher pour un TNC KISS externe / dongle sur port série, au lieu d'un appareil Bluetooth"));
+        JComboBox<String> comBox = new JComboBox<>();
+        comBox.setFont(Shack.body(12f));
+        comBox.setEnabled(false);
+        modeRow2.add(rt950Check);
+        modeRow2.add(comCheck);
+        modeRow2.add(comBox);
+        south.add(modeRow2);
+        // exclusivite des deux cases + activation du selecteur de port
+        rt950Check.addActionListener(ev -> { if (rt950Check.isSelected()) comCheck.setSelected(false); comBox.setEnabled(comCheck.isSelected()); });
+        comCheck.addActionListener(ev -> { if (comCheck.isSelected()) rt950Check.setSelected(false); comBox.setEnabled(comCheck.isSelected()); });
+
+        JPanel colorRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        colorRow.setOpaque(false);
+        colorRow.add(Shack.label(Tr.t("Couleur :"), Shack.mono(12f), Shack.MUTED));
+        final Color[] palette = {Shack.CYAN, Shack.GREEN, Shack.AMBER, Shack.RED,
+                new Color(0xB794F6), new Color(0x63B3ED), new Color(0xF687B3), Shack.TEXT};
+        final Color[] chosen = {Shack.CYAN};
+        final boolean[] locked = {true};   // vrai pendant le compte a rebours : aucune saisie
+        final java.util.List<JPanel> swatches = new ArrayList<>();
+        for (final Color c : palette) {
+            JPanel sw = new JPanel();
+            sw.setPreferredSize(new Dimension(26, 26));
+            sw.setBackground(c);
+            sw.setBorder(BorderFactory.createLineBorder(c.equals(chosen[0]) ? Shack.TEXT : Shack.EDGE, c.equals(chosen[0]) ? 2 : 1));
+            sw.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            sw.addMouseListener(new MouseAdapter() {
+                @Override public void mouseClicked(MouseEvent e) {
+                    if (locked[0]) return;
+                    chosen[0] = c;
+                    for (int i = 0; i < swatches.size(); i++) {
+                        Color cc = palette[i];
+                        swatches.get(i).setBorder(BorderFactory.createLineBorder(cc.equals(chosen[0]) ? Shack.TEXT : Shack.EDGE, cc.equals(chosen[0]) ? 2 : 1));
+                    }
+                }
+            });
+            swatches.add(sw);
+            colorRow.add(sw);
+        }
+        south.add(colorRow);
+
+        JPanel btnRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 2));
+        btnRow.setOpaque(false);
+        Shack.Key cancel = new Shack.Key(Tr.t("ANNULER")).radius(10).font(Shack.bold(11f));
+        cancel.setPreferredSize(new Dimension(96, 32));
+        cancel.addActionListener(e -> dlg.dispose());
+        Shack.Key save = new Shack.Key(Tr.t("ENREGISTRER")).primary().radius(10).font(Shack.bold(11f));
+        save.setPreferredSize(new Dimension(130, 32));
+        btnRow.add(cancel);
+        btnRow.add(save);
+        south.add(btnRow);
+
+        JLabel disclaimer = new JLabel("<html><div style='width:360px'>" + Tr.t("Compatibles uniquement : postes à firmware "
+                + "<b>Benshi</b> (VR-N79, RT-660, RY…) et <b>RT-950 Pro</b> en firmware <b>MultiRX</b>.") + "</div></html>");
+        disclaimer.setForeground(Shack.MUTED);
+        disclaimer.setFont(Shack.mono(11f));
+        disclaimer.setBorder(new EmptyBorder(8, 2, 0, 2));
+        south.add(disclaimer);
+        content.add(south, BorderLayout.SOUTH);
+
+        list.addListSelectionListener(e -> {
+            Radio.Device d = list.getSelectedValue();
+            if (d != null) {
+                nameField.setText(d.name);
+                if (d.name != null && d.name.toUpperCase(Locale.ROOT).contains("WX_UART2BLE")) rt950Check.setSelected(true);
+            }
+        });
+
+        save.addActionListener(e -> {
+            boolean rt = rt950Check.isSelected(), com = comCheck.isSelected();
+            int type = com ? 1 : rt ? 2 : 0;
+            Radio.Device d = list.getSelectedValue();
+            String target;
+            String nm = nameField.getText().trim();
+            if (type == 1) {                       // TNC KISS : port COM
+                target = comBox.getSelectedItem() == null ? "" : comBox.getSelectedItem().toString();
+                if (target.isEmpty()) { JOptionPane.showMessageDialog(dlg, Tr.t("Choisis un port COM.")); return; }
+                if (nm.isEmpty()) nm = "TNC " + target;
+            } else if (type == 2) {                // RT-950 : recherche par nom, appareil facultatif
+                target = d != null ? d.mac : "";
+                if (nm.isEmpty()) nm = d != null ? d.name : "RT-950";
+            } else {                               // Benshi : appareil obligatoire
+                if (d == null) { JOptionPane.showMessageDialog(dlg, Tr.t("Choisis un appareil dans la liste (ou coche RT-950 / TNC KISS).")); return; }
+                target = d.mac;
+                if (nm.isEmpty()) nm = d.name;
+            }
+            profiles.add(new Profile(nm, target, chosen[0].getRGB(), type, true));
+            saveProfiles();
+            rebuildProfilesRow();
+            dlg.dispose();
+        });
+
+        // Pendant le scan (~8 s), on bloque toute saisie et on affiche un compte a rebours de 9 s.
+        list.setEnabled(false);
+        nameField.setEnabled(false);
+        rt950Check.setEnabled(false);
+        comCheck.setEnabled(false);
+        save.setEnabled(false);
+        final int[] left = {9};
+        scanLbl.setText(Tr.t("Recherche des appareils… ") + left[0] + " s");
+        Timer countdown = new Timer(1000, null);
+        countdown.addActionListener(ev -> {
+            left[0]--;
+            if (left[0] > 0) {
+                scanLbl.setText(Tr.t("Recherche des appareils… ") + left[0] + " s");
+            } else {
+                countdown.stop();
+                locked[0] = false;
+                list.setEnabled(true);
+                nameField.setEnabled(true);
+                rt950Check.setEnabled(true);
+                comCheck.setEnabled(true);
+                save.setEnabled(true);
+                scanLbl.setText(Tr.t("Choisis un poste (ou coche RT-950 / TNC KISS), nomme-le et choisis la couleur :"));
+            }
+        });
+        countdown.setInitialDelay(1000);
+        countdown.start();
+
+        new Thread(() -> {
+            try {
+                java.util.List<String> ports = KissTnc.ports(bridgeExe);
+                SwingUtilities.invokeLater(() -> { for (String pt : ports) comBox.addItem(pt); });
+            } catch (Exception ignore) {}
+            try {
+                for (Radio.Device d : Radio.pairedDevices(bridgeExe)) {
+                    final Radio.Device dd = d;
+                    SwingUtilities.invokeLater(() -> model.addElement(dd));
+                }
+            } catch (Exception ignore) {}
+            try {
+                for (Radio.Device d : Radio.scanBleDevices(bridgeExe)) {
+                    final Radio.Device dd = d;
+                    SwingUtilities.invokeLater(() -> {
+                        for (int i = 0; i < model.size(); i++) if (model.get(i).mac.equalsIgnoreCase(dd.mac)) return;
+                        model.addElement(dd);
+                    });
+                }
+            } catch (Exception ignore) {}
+        }, "htmod-profile-scan").start();
+
+        dlg.setContentPane(content);
+        dlg.pack();
+        dlg.setLocationRelativeTo(frame);
+        dlg.setVisible(true);
+    }
+
+    /** Affiche le DÉTAIL d'un type de liaison (0 = Benshi, 1 = TNC KISS, 2 = RT-950) : onglets, spectre, canal.
+     *  Ne (dé)connecte RIEN — la connexion est gérée par les profils. Appelé par « Basculer ». */
     private void setConnMode(int m) {
-        if (m == connMode) return;
-        // on ferme la liaison de l'autre mode
-        if (m == 1 && (radio.isRunning() || reconnectTimer != null)) toggleConnect();
-        if (m == 0 && kiss.isActive()) { kiss.disconnect(); prefs.putBoolean("kissOn", false); }
         connMode = m;
         prefs.putInt("connMode", m);
-        for (int i = 0; i < connModeKeys.length; i++) connModeKeys[i].setSelected(i == m);
-        deviceLbl.setVisible(m == 0);
+        if (connModeKeys != null) for (int i = 0; i < connModeKeys.length; i++) connModeKeys[i].setSelected(i == m);
         kiss.setVisible(m == 1);
-        if (m == 1) {
-            modelLbl.setText("TNC KISS");
-            kiss.refreshPorts();
-            statusLbl.setText(Tr.t("Déconnecté"));
-            linkChip.set(Tr.t("HORS LIGNE"), Shack.MUTED, Shack.MUTED);
-            connectKey.setText(Tr.t("SE CONNECTER"));
-        } else {
-            modelLbl.setText(device != null ? device.name : Tr.t("Aucun poste"));
-            onStatus(Tr.t("Déconnecté"));
-            updateLink(false, Tr.t("HORS LIGNE"));
+        if (m == 1) kiss.refreshPorts();
+        showRt950Tabs(m == 2);
+        refreshShownStatus();
+        if (modelLbl.getParent() != null) modelLbl.getParent().revalidate();
+        if (kiss.getParent() != null) { kiss.getParent().revalidate(); kiss.getParent().repaint(); }
+    }
+
+    /** Vrai si la liaison de ce type (0 Benshi, 1 KISS, 2 RT-950) est active. */
+    private boolean isTypeConnected(int type) {
+        return type == 1 ? kiss.isActive() : type == 2 ? rt950.isConnected() : radio.isRunning();
+    }
+
+    /** Met à jour le haut de la carte (titre, pastille, résumé) selon le type affiché et son état. */
+    private void refreshShownStatus() {
+        Profile p = shownProfile;
+        linkColor = p != null ? new Color(p.color) : Shack.CYAN;
+        boolean on = isTypeConnected(connMode);
+        String title = p != null ? p.name : connMode == 1 ? "TNC KISS" : connMode == 2 ? "RT-950 / RD-55"
+                : (device != null ? device.name : Tr.t("Aucun poste"));
+        modelLbl.setText(title);
+        deviceLbl.setText(connectionSummary());
+        linkChip.set(on ? (p != null ? p.name : Tr.t("LIÉ")) : Tr.t("HORS LIGNE"),
+                on ? linkColor : Shack.MUTED, on ? Shack.TEXT2 : Shack.MUTED);
+        connectKey.setText(on ? Tr.t("DÉCONNECTER") : Tr.t("SE CONNECTER"));
+    }
+
+    /** Résumé des liaisons actives, pour la ligne d'état de la carte. */
+    private String connectionSummary() {
+        java.util.List<String> on = new ArrayList<>();
+        for (Map.Entry<Integer, Profile> e : connectedByType.entrySet())
+            if (isTypeConnected(e.getKey())) on.add(e.getValue().name);
+        return on.isEmpty() ? Tr.t("Aucune liaison") : on.size() + Tr.t(" liaison(s) : ") + String.join(", ", on);
+    }
+
+    /** Vrai si les décodages de ce type doivent alimenter les vues partagées (profil « Utiliser », ou type affiché). */
+    private boolean feedsShared(int type) {
+        if (type == connMode) return true;                 // le type affiché alimente toujours
+        Profile p = connectedByType.get(type);
+        return p == null || p.use;                         // pas de profil (décodeurs PC libres) ou « Utiliser = oui »
+    }
+
+    private static int originType(String origin) {
+        return "KISS".equals(origin) ? 1 : 0;              // audio / TNC / ÉMIS = Benshi (type 0)
+    }
+
+    /** Onglets communs aux deux modes d'affichage (660/PC et RT-950). */
+    private static boolean isCommonTab(String key) {
+        return "CARTE".equals(key);
+    }
+
+    /** Le RT-950 est choisi : seules ses catégories sont montrées (État, Écran, Décodeurs, APRS, SSTV, Photo, Canaux). */
+    private void showRt950Tabs(boolean rt) {
+        if (tabs.isEmpty()) return;             // appelé une première fois avant la construction des onglets
+        for (Map.Entry<String, Shack.Key> e : tabs.entrySet()) {
+            boolean is950 = e.getKey().startsWith("950");
+            // la CARTE (points GPS, COUV/VENT/TOPO...) et les SATELLITES sont communs aux deux modes
+            boolean show = rt ? (is950 || isCommonTab(e.getKey())) : !is950;
+            e.getValue().setVisible(show);
+            Component s = tabStruts.get(e.getKey());
+            if (s != null) s.setVisible(show);
         }
-        modelLbl.getParent().revalidate();
-        kiss.getParent().revalidate();
-        kiss.getParent().repaint();
+        String cur = prefs.get("tab", rt ? "950ETAT" : "CARTE");
+        boolean allowed = rt ? (cur.startsWith("950") || isCommonTab(cur)) : !cur.startsWith("950");
+        if (!allowed) cur = rt ? "950ETAT" : "CARTE";
+        selectTab(cur);
+        viewHost.getParent().revalidate();
+        viewHost.getParent().repaint();
     }
 
     private void toggleConnect() {
+        if (connMode == 2) {
+            if (rt950.isRunning()) {
+                rt950.stop();
+                statusLbl.setText(Tr.t("Déconnecté"));
+                linkChip.set(Tr.t("HORS LIGNE"), Shack.MUTED, Shack.MUTED);
+                connectKey.setText(Tr.t("SE CONNECTER"));
+            } else {
+                rt950.start();
+                connectKey.setText(Tr.t("DÉCONNECTER"));
+                statusLbl.setText(Tr.t("Recherche du poste (Service → BT → ON)…"));
+            }
+            return;
+        }
         if (connMode == 1) {
             if (kiss.isActive()) { kiss.disconnect(); prefs.putBoolean("kissOn", false); return; }
             String err = kiss.connect();
@@ -1120,6 +1741,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
             try { Thread.sleep(300); } catch (InterruptedException ignore) {}
         }
         radio.disconnect();
+        if (rt950 != null) rt950.stop();
         if (kiss != null) kiss.tnc().disconnect();
         if (tray != null) SystemTray.getSystemTray().remove(tray);
         System.exit(0);
@@ -1141,6 +1763,8 @@ public final class App implements Radio.Listener, Decoders.Listener {
 
     /** Trame AX.25 venue du TNC du poste, du demodulateur logiciel ou d'un fichier. */
     private void onAx25(byte[] frame, String origin) {
+        // profil « Utiliser = non » et non affiché : on n'injecte pas ses trames dans les vues partagées
+        if (!"fichier".equals(origin) && !feedsShared(originType(origin))) return;
         Ax25 p = Ax25.parse(frame);
         if (p == null || !p.isUi()) return;
         long now = System.currentTimeMillis();
@@ -1155,12 +1779,138 @@ public final class App implements Radio.Listener, Decoders.Listener {
             }
         }
         Aprs.Report r = Aprs.parse(p);
+        if (isIgnored(r)) return;                   // indicatif en liste noire : ni journal, ni vues, ni carte
+        applyTelemetry(r);
         logAprs(origin, r.tnc2);
         showReport(r, origin, now);
-        if (r.message != null && !Tr.t("Accusé").equals(r.type) && tray != null) {
-            String title = "APRS " + r.source + " → " + r.addressee;
-            SwingUtilities.invokeLater(() -> tray.displayMessage(title, r.message, TrayIcon.MessageType.INFO));
+        if (r.message != null && !Tr.t("Accusé").equals(r.type) && !Telemetry.isDefinition(r.message)) {
+            // numéro de message éventuel en fin de texte (« …{27 »)
+            String body = r.message, no = "";
+            int brace = body.lastIndexOf('{');
+            if (brace >= 0 && brace >= body.length() - 6) {
+                no = body.substring(brace + 1);
+                body = body.substring(0, brace);
+            }
+            final String fBody = body, fNo = no;
+            final String time = new SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(new Date(now));
+            SwingUtilities.invokeLater(() -> {
+                aprsMsgModel.add(time, r.source, r.addressee, fNo, fBody);
+                int n = aprsMsgModel.getRowCount();
+                aprsMsgHeader.setText(n + Tr.t(n > 1 ? " messages" : " message"));
+            });
+            if (tray != null) {
+                String title = "APRS " + r.source + " → " + r.addressee;
+                SwingUtilities.invokeLater(() -> tray.displayMessage(title, r.message, TrayIcon.MessageType.INFO));
+            }
         }
+    }
+
+    /** Télémétrie : enregistre les définitions reçues et, pour une trame « T# », remplace le texte brut
+     *  par les valeurs décodées (n° · nom valeur unité · …). Sans effet sur les autres trames. */
+    private void applyTelemetry(Aprs.Report r) {
+        if (r.message != null && Telemetry.isDefinition(r.message)) {
+            String owner = r.addressee != null && !r.addressee.isEmpty() ? r.addressee : r.source;
+            telemetry.define(owner, r.message);
+        }
+        if (Tr.t("Télémétrie").equals(r.type)) {
+            String dec = telemetry.decode(r.source, r.comment);
+            if (dec != null) r.comment = dec;
+        }
+    }
+
+    // ---- Liste noire d'indicatifs (ignorés dans tout l'APRS) ----
+
+    /** Indicatif de base (SSID retirée), en majuscules : ON0ABT-2 -> ON0ABT. */
+    private static String baseCall(String s) {
+        if (s == null) return "";
+        String t = s.trim().toUpperCase(Locale.ROOT);
+        int d = t.indexOf('-');
+        return d < 0 ? t : t.substring(0, d);
+    }
+
+    /** Vrai si l'émetteur ou l'objet de cette trame est en liste noire. */
+    private boolean isIgnored(Aprs.Report r) {
+        if (aprsIgnore.isEmpty()) return false;
+        return aprsIgnore.contains(baseCall(r.name)) || aprsIgnore.contains(baseCall(r.source));
+    }
+
+    /** Lit la liste noire depuis les préférences (indicatifs séparés par des virgules). */
+    private void loadIgnore() {
+        aprsIgnore.clear();
+        for (String s : prefs.get("aprsIgnore", "").split("[,\\s]+")) {
+            String b = baseCall(s);
+            if (!b.isEmpty()) aprsIgnore.add(b);
+        }
+    }
+
+    private void saveIgnore() {
+        prefs.put("aprsIgnore", String.join(",", aprsIgnore));
+        if (aprsIgnoreLbl != null)
+            aprsIgnoreLbl.setText(aprsIgnore.isEmpty() ? Tr.t("aucun indicatif ignoré")
+                    : aprsIgnore.size() + Tr.t(" ignoré(s)"));
+    }
+
+    /** Ajoute un indicatif à la liste noire et retire tout de suite ses traces (carte, tableaux). */
+    private void ignoreCall(String call) {
+        String b = baseCall(call);
+        if (b.isEmpty() || !aprsIgnore.add(b)) return;
+        saveIgnore();
+        map.removeByCall(b);
+        aprsModel.removeCall(b);
+        aprsMsgModel.removeCall(b);
+        int n = aprsMsgModel.getRowCount();
+        if (aprsMsgHeader != null) aprsMsgHeader.setText(n + Tr.t(n > 1 ? " messages" : " message"));
+        refreshCounters();
+        log(Tr.t("APRS : indicatif ignoré : ") + b);
+    }
+
+    /** Installe un menu clic droit « Ignorer l'indicatif … » sur une table APRS. */
+    private void installIgnorePopup(JTable table, java.util.function.IntFunction<String> callOfView) {
+        table.addMouseListener(new MouseAdapter() {
+            @Override public void mousePressed(MouseEvent e) { maybe(e); }
+            @Override public void mouseReleased(MouseEvent e) { maybe(e); }
+            private void maybe(MouseEvent e) {
+                if (!e.isPopupTrigger()) return;
+                int row = table.rowAtPoint(e.getPoint());
+                if (row < 0) return;
+                table.setRowSelectionInterval(row, row);
+                String b = baseCall(callOfView.apply(row));
+                JPopupMenu m = new JPopupMenu();
+                if (!b.isEmpty()) {
+                    JMenuItem it = new JMenuItem(Tr.t("Ignorer l'indicatif ") + b);
+                    it.addActionListener(a -> ignoreCall(b));
+                    m.add(it);
+                }
+                JMenuItem mg = new JMenuItem(Tr.t("Indicatifs ignorés…"));
+                mg.addActionListener(a -> editIgnoreList());
+                m.add(mg);
+                m.show(table, e.getX(), e.getY());
+            }
+        });
+    }
+
+    /** Fenêtre de gestion de la liste noire (dans l'onglet APRS). */
+    private void editIgnoreList() {
+        JTextArea area = new JTextArea(String.join("\n", aprsIgnore), 10, 20);
+        area.setFont(Shack.mono(13f));
+        JPanel p = new JPanel(new BorderLayout(0, 8));
+        p.setBorder(new EmptyBorder(12, 12, 12, 12));
+        p.add(new JLabel("<html>" + Tr.t("Indicatifs à ignorer dans tout l'APRS (trafic, messages, carte).<br>"
+                + "Un indicatif par ligne, SSID ignorée (ON0ABT masque ON0ABT-2, -3…).") + "</html>"), BorderLayout.NORTH);
+        p.add(new JScrollPane(area), BorderLayout.CENTER);
+        int ok = JOptionPane.showConfirmDialog(frame, p, Tr.t("Indicatifs ignorés"),
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (ok != JOptionPane.OK_OPTION) return;
+        aprsIgnore.clear();
+        for (String s : area.getText().split("[,\\s]+")) {
+            String b = baseCall(s);
+            if (!b.isEmpty()) aprsIgnore.add(b);
+        }
+        saveIgnore();
+        for (String b : aprsIgnore) { map.removeByCall(b); aprsModel.removeCall(b); aprsMsgModel.removeCall(b); }
+        int n = aprsMsgModel.getRowCount();
+        if (aprsMsgHeader != null) aprsMsgHeader.setText(n + Tr.t(n > 1 ? " messages" : " message"));
+        refreshCounters();
     }
 
     /**
@@ -1196,7 +1946,12 @@ public final class App implements Radio.Listener, Decoders.Listener {
                     r.tnc2 = tnc2;
                     ok.add(new Object[]{r, origin, t});
                 }
-                for (Object[] o : ok) showReport((Aprs.Report) o[0], (String) o[1], (Long) o[2]);
+                for (Object[] o : ok) {
+                    Aprs.Report r = (Aprs.Report) o[0];
+                    if (isIgnored(r)) continue;
+                    applyTelemetry(r);
+                    showReport(r, (String) o[1], (Long) o[2]);
+                }
                 if (!ok.isEmpty()) log("APRS : " + ok.size() + Tr.t(" trame(s) des dernières 24 h rechargée(s) depuis aprs.txt"));
             } catch (Exception e) {
                 log(Tr.t("APRS : relecture de aprs.txt impossible (") + e.getMessage() + ")");
@@ -1247,6 +2002,71 @@ public final class App implements Radio.Listener, Decoders.Listener {
         } catch (IOException e) {
             log(Tr.t("Journal APRS : ") + e.getMessage());
         }
+    }
+
+    /** Enregistre une station APRS entendue par le RT-950 (fichier à part, séparé par tabulations) afin
+     *  que ses épingles reviennent sur la carte au redémarrage, comme les stations du 660/PC. */
+    private synchronized void logRt950Station(String src, double lat, double lon, char symT, char symC, String sub, String via) {
+        if (isIgnored(aprs950Report(src))) return;
+        outDir.mkdirs();
+        String s = sub == null ? "" : sub.replace('\t', ' ').replace('\n', ' ');
+        String v = via == null ? "" : via.replace('\t', ' ').replace('\n', ' ');
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(new File(outDir, "aprs950.txt"), true), StandardCharsets.UTF_8)) {
+            w.write(utcFmt.format(new Date()) + "\t" + src + "\t" + lat + "\t" + lon + "\t"
+                    + symT + symC + "\t" + s + "\t" + v + "\r\n");
+        } catch (IOException e) {
+            log(Tr.t("Journal APRS : ") + e.getMessage());
+        }
+    }
+
+    /** Petit rapport factice pour réutiliser isIgnored() sur un indicatif RT-950. */
+    private static Aprs.Report aprs950Report(String src) {
+        Aprs.Report r = new Aprs.Report();
+        r.name = src;
+        r.source = src;
+        return r;
+    }
+
+    /** Recharge au démarrage les stations APRS du RT-950 des dernières 24 h (source 1 sur la carte). */
+    private void restoreRt950() {
+        File f = new File(outDir, "aprs950.txt");
+        if (!f.isFile()) return;
+        new Thread(() -> {
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+                long len = raf.length(), from = Math.max(0, len - 2_000_000);
+                raf.seek(from);
+                byte[] b = new byte[(int) (len - from)];
+                raf.readFully(b);
+                String[] lines = new String(b, StandardCharsets.UTF_8).split("\r?\n");
+                long limit = System.currentTimeMillis() - 24 * 3600_000L;
+                SimpleDateFormat utc = utcFormat();
+                // la plus récente l'emporte : on garde la dernière ligne par indicatif
+                Map<String, Object[]> last = new java.util.LinkedHashMap<>();
+                for (int i = from > 0 ? 1 : 0; i < lines.length; i++) {
+                    String[] c = lines[i].split("\t", -1);
+                    if (c.length < 7) continue;
+                    long t;
+                    try { t = utc.parse(c[0]).getTime(); } catch (Exception e) { continue; }
+                    if (t < limit) continue;
+                    String src = c[1];
+                    if (isIgnored(aprs950Report(src))) continue;
+                    double lat, lon;
+                    try { lat = Double.parseDouble(c[2]); lon = Double.parseDouble(c[3]); } catch (NumberFormatException e) { continue; }
+                    char symT = c[4].length() > 0 ? c[4].charAt(0) : '/';
+                    char symC = c[4].length() > 1 ? c[4].charAt(1) : ' ';
+                    last.put(src, new Object[]{src, c[5], c[6], lat, lon, symT, symC, t});
+                }
+                SwingUtilities.invokeLater(() -> {
+                    for (Object[] o : last.values())
+                        map.put("950A:" + o[0], MapPanel.KIND_APRS, (String) o[0], (String) o[1], (String) o[2],
+                                (Double) o[3], (Double) o[4], (Character) o[5], (Character) o[6], (Long) o[7], 1);
+                    refreshCounters();
+                    if (!last.isEmpty()) log("APRS : " + last.size() + Tr.t(" station(s) RT-950 des dernières 24 h rechargée(s)"));
+                });
+            } catch (Exception e) {
+                log(Tr.t("APRS : relecture des stations RT-950 impossible (") + e.getMessage() + ")");
+            }
+        }, "htmod-aprs950-restauration").start();
     }
 
     // ------------------------------------------------------------------ Notifications Windows
@@ -1309,6 +2129,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
             channelLbl.setText(channelName.isEmpty() ? "?" : channelName);
             channelLbl.setForeground(receiving ? Shack.CYAN : Shack.TEXT);
             updateMode();
+            refreshListen();
         });
         if (bandscope != null) bandscope.refreshCenter();
         if (vfo != null) vfo.refreshSoon();
@@ -1351,7 +2172,47 @@ public final class App implements Radio.Listener, Decoders.Listener {
     }
 
     @Override
-    public void onSettings(boolean dualWatch, int channelA, int channelB) { if (vfo != null) vfo.refreshSoon(); }
+    public void onSettings(boolean dualWatch, int channelA, int channelB) {
+        if (vfo != null) vfo.refreshSoon();
+        SwingUtilities.invokeLater(this::refreshListen);
+    }
+
+    /** Touches APRS / POCSAG : allumee selon le canal ecoute seul (aucune en double veille ou sur un autre canal). */
+    private void refreshListen() {
+        if (listenKeys == null) return;
+        int m = radio.isRunning() ? radio.listenMode(prefs.getInt("pocsagCh", -1)) : -1;
+        for (int i = 0; i < listenKeys.length; i++) listenKeys[i].setSelected(i == m);
+    }
+
+    private void rememberPocsag(Radio r, int ch) {
+        prefs.putInt("pocsagCh", ch);
+        prefs.put("pocsagChName", r.channelName(ch));
+    }
+
+    /** Bascule APRS (0) / POCSAG (1) : ecoute du seul canal choisi, l'autre est coupe. */
+    private void switchListen(int i) {
+        Radio r = radio;
+        String err = null;
+        if (!r.isRunning()) err = Tr.t("Connectez d'abord le poste.");
+        else {
+            int cur = r.channelA(), ch;
+            if (i == 0) {
+                ch = r.findAprsChannel();
+                if (ch < 0) err = Tr.t("Aucun canal nommé « APRS » dans le groupe actuel du poste.");
+                else if (cur >= 0 && cur != ch && !Radio.isAprsName(r.channelName(cur))) rememberPocsag(r, cur); // pour revenir
+            } else {
+                ch = r.findPocsagChannel(prefs.getInt("pocsagCh", -1), prefs.get("pocsagChName", ""));
+                if (ch < 0) err = Tr.t("Aucun canal POCSAG connu : nommez un canal « POCSAG » dans le poste, ou mettez une fois le VFO A sur votre canal POCSAG.");
+                else rememberPocsag(r, ch);
+            }
+            if (err == null) {
+                bandscope.cancelForManualTune();
+                if (!r.listenOnly(ch)) err = Tr.t("Réglages du poste pas encore lus.");
+            }
+        }
+        if (err != null) JOptionPane.showMessageDialog(frame, err, "HTMod", JOptionPane.WARNING_MESSAGE);
+        refreshListen();
+    }
 
     @Override
     public void onChannelsChanged() {
@@ -1375,6 +2236,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
             channelLbl.setForeground(Shack.TEXT);
             channelName = "";
             updateMode();
+            refreshListen();
             if (!userDisconnect && reconnectTimer == null) {
                 log(Tr.t("Liaison perdue, nouvel essai toutes les 15 s (DÉCONNECTER pour arrêter)."));
                 reconnectTimer = new Timer(15000, e -> {
@@ -1392,14 +2254,17 @@ public final class App implements Radio.Listener, Decoders.Listener {
     @Override
     public void onDetection(Decoders.Detection d) {
         SwingUtilities.invokeLater(() -> {
-            detections.add(d);
+            if (Decoders.KIND_METEO433.equals(d.kind)) meteo433.add(d); // onglet dedie
+            else detections.add(d);
             if (d.hasPos) {
                 int kind = "SARSAT".equals(d.kind) ? MapPanel.KIND_SARSAT : MapPanel.KIND_SONDE;
                 String title = "SARSAT".equals(d.kind) ? d.id : (d.id != null && !d.id.isEmpty() ? d.id.replace("IDa:", "") : d.kind);
                 map.put(mapKey(d), kind, title, d.title, d.text, d.lat, d.lon, '/', 'O');
             }
             refreshCounters();
-            if (tray != null) {
+            // sondes meteo 433 : une mesure toutes les 30 a 60 s par capteur -> notification au premier passage seulement
+            boolean quiet = Decoders.KIND_METEO433.equals(d.kind) && d.count > 1;
+            if (tray != null && !quiet) {
                 lastNotified = d;
                 tray.displayMessage(d.title, d.text, d.alert ? TrayIcon.MessageType.WARNING : TrayIcon.MessageType.INFO);
             }
@@ -1539,7 +2404,6 @@ public final class App implements Radio.Listener, Decoders.Listener {
                 case "devices": refreshDevices(true); return null;
                 case "connMode": {
                     int m = "1".equals(p.get("v")) ? 1 : 0;
-                    if (m == 1 && kiss.port().isEmpty()) return Tr.t("Choisissez d'abord le port COM sur le PC.");
                     setConnMode(m);
                     return null;
                 }
@@ -1562,6 +2426,7 @@ public final class App implements Radio.Listener, Decoders.Listener {
                     map.clear();
                     aprsModel.clear();
                     detections.clear();
+                    meteo433.clear();
                     refreshCounters();
                     aprsHeader.setText(Tr.t("0 paquet"));
                     return null;
@@ -1794,6 +2659,18 @@ public final class App implements Radio.Listener, Decoders.Listener {
     }
 
     /** Fiche de l'epingle selectionnee, en surimpression sur la carte. */
+    /** Ma position pour la carte : GPS du poste, sinon position d'observation (onglet Satellites) ; null si aucune. */
+    private double[] myPosition() {
+        Radio r = radio;
+        if (r != null && r.gpsLocked() && !Double.isNaN(r.gpsLat())) return new double[]{r.gpsLat(), r.gpsLon()};
+        try {
+            double lat = Double.parseDouble(prefs.get("obsLat", "")), lon = Double.parseDouble(prefs.get("obsLon", ""));
+            if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) return new double[]{lat, lon};
+        } catch (NumberFormatException ignore) {
+        }
+        return null;
+    }
+
     private final class InfoCard extends Shack.Card {
         private final JLabel title = Shack.label("", Shack.display(20f), Shack.TEXT);
         private final JLabel sub = Shack.label("", Shack.mono(11f), Shack.MUTED);
@@ -1838,9 +2715,10 @@ public final class App implements Radio.Listener, Decoders.Listener {
             marker = m;
             if (m == null) { setVisible(false); return; }
             title.setText(m.title);
-            title.setForeground(MapPanel.kindColor(m.kind));
+            title.setForeground(MapPanel.markerColor(m.source, m.kind));
             sub.setText(m.subtitle + "  ·  " + logTime.format(new Date(m.time)));
-            details.setText(m.details);
+            String rt = map.routeText(m);
+            details.setText(rt == null ? m.details : rt + "\n" + m.details);
             setVisible(true);
             if (getParent() != null) getParent().doLayout();
             revalidate();
@@ -1875,6 +2753,13 @@ public final class App implements Radio.Listener, Decoders.Listener {
         }
 
         void clear() { rows.clear(); fireTableDataChanged(); }
+
+        /** Retire les lignes d'un indicatif de base (liste noire). */
+        void removeCall(String base) {
+            boolean changed = rows.removeIf(a -> baseCall(a.name).equals(base) || baseCall(a.via).equals(base));
+            if (changed) fireTableDataChanged();
+        }
+
         AprsRow get(int i) { return rows.get(i); }
         @Override public int getRowCount() { return rows.size(); }
         @Override public int getColumnCount() { return COLS.length; }
@@ -1891,6 +2776,32 @@ public final class App implements Radio.Listener, Decoders.Listener {
                 default: return a.info.isEmpty() ? a.tnc2 : a.info;
             }
         }
+    }
+
+    /** Les messages APRS texte entendus (miroir de la tuile du RT-950, avec en plus le destinataire). */
+    private static final class AprsMsgModel extends AbstractTableModel {
+        private static final String[] COLS = {Tr.t("Heure"), Tr.t("De"), Tr.t("À"), Tr.t("N°"), Tr.t("Texte")};
+        private final List<String[]> rows = new ArrayList<>();
+
+        void add(String time, String src, String to, String no, String text) {
+            // une répétition du même message (réessais de l'expéditeur) : pas de nouvelle ligne
+            for (String[] r : rows)
+                if (r[1].equals(src) && r[2].equals(to) && r[4].equals(text) && (no.isEmpty() || r[3].equals(no))) return;
+            rows.add(0, new String[]{time, src, to, no, text});
+            if (rows.size() > 200) rows.remove(rows.size() - 1);
+            fireTableDataChanged();
+        }
+
+        /** Retire les messages d'un indicatif de base (liste noire). */
+        void removeCall(String base) {
+            boolean changed = rows.removeIf(r -> baseCall(r[1]).equals(base));
+            if (changed) fireTableDataChanged();
+        }
+
+        @Override public int getRowCount() { return rows.size(); }
+        @Override public int getColumnCount() { return COLS.length; }
+        @Override public String getColumnName(int c) { return COLS[c]; }
+        @Override public Object getValueAt(int r, int c) { return rows.get(r)[c]; }
     }
 
     private static final class DetectionModel extends AbstractTableModel {

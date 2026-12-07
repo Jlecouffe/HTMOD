@@ -490,6 +490,93 @@ final class Aprs {
         }
     }
 
+    // ------------------------------------------------------------------ Chemin jusqu'a la station de reception
+
+    private static final Pattern CALL = Pattern.compile("[A-Z0-9]{1,3}[0-9][A-Z0-9]{0,3}[A-Z](-[0-9]{1,2})?");
+
+    /**
+     * Relais (indicatifs) ayant repete la trame, dans l'ordre : chemin TNC2 jusqu'au dernier « * » ;
+     * alias generiques (WIDE1-1, WIDE2, TRACE, RELAY...) ignores. Liste vide = recue en direct.
+     */
+    static List<String> repeaters(String tnc2) {
+        List<String> out = new ArrayList<>();
+        if (tnc2 == null) return out;
+        int gt = tnc2.indexOf('>'), colon = tnc2.indexOf(':');
+        if (gt < 0 || colon < gt) return out;
+        String[] f = tnc2.substring(gt + 1, colon).split(",");
+        int last = -1;
+        for (int i = 1; i < f.length; i++) if (f[i].trim().endsWith("*")) last = i;
+        boolean prevCall = false;
+        for (int i = 1; i <= last; i++) {
+            String c = f[i].replace("*", "").trim().toUpperCase(Locale.ROOT);
+            boolean call = CALL.matcher(c).matches();
+            if (call && !out.contains(c)) out.add(c);
+            // alias utilise sans indicatif devant : relais qui n'a pas insere le sien
+            else if (!call && !prevCall) out.add(UNKNOWN_DIGI);
+            prevCall = call;
+        }
+        return out;
+    }
+
+    /** Relais sans indicatif dans repeaters(). */
+    static final String UNKNOWN_DIGI = "?";
+
+    private static String digiName(String c) { return UNKNOWN_DIGI.equals(c) ? Tr.t("relais sans indicatif") : c; }
+
+    /** Trame TNC2 contenue dans le detail d'une epingle APRS (derniere ligne « SRC>DST...:info »), sinon null. */
+    static String tnc2In(String details) {
+        if (details == null) return null;
+        String[] l = details.split("\n");
+        for (int i = l.length - 1; i >= 0; i--) {
+            int gt = l[i].indexOf('>'), colon = l[i].indexOf(':');
+            if (gt > 0 && colon > gt && l[i].substring(0, colon).indexOf(' ') < 0) return l[i]; // en-tete sans espace
+        }
+        return null;
+    }
+
+    /** Distance orthodromique en km. */
+    static double km(double lat1, double lon1, double lat2, double lon2) {
+        double p1 = Math.toRadians(lat1), p2 = Math.toRadians(lat2), dp = p2 - p1, dl = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(dp / 2) * Math.sin(dp / 2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+        return 6371.0088 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    /** Cap initial (degres, 0 = nord) de 1 vers 2. */
+    static double bearing(double lat1, double lon1, double lat2, double lon2) {
+        double p1 = Math.toRadians(lat1), p2 = Math.toRadians(lat2), dl = Math.toRadians(lon2 - lon1);
+        double y = Math.sin(dl) * Math.cos(p2), x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+        return (Math.toDegrees(Math.atan2(y, x)) + 360) % 360;
+    }
+
+    /**
+     * Texte du chemin jusqu'a moi. pts : positions {lat, lon} de la station, des relais connus (null si
+     * position inconnue, dans l'ordre de reps) puis la mienne en dernier.
+     */
+    static String routeText(List<String> reps, List<double[]> pts) {
+        double[] st = pts.get(0), me = pts.get(pts.size() - 1);
+        StringBuilder sb = new StringBuilder();
+        sb.append(Tr.t("Jusqu'à moi : ")).append(String.format(Locale.ROOT, "%.1f km", km(me[0], me[1], st[0], st[1])))
+                .append(Tr.t(" · direction ")).append(Math.round(bearing(me[0], me[1], st[0], st[1]))).append('°');
+        if (reps.isEmpty()) return sb.append('\n').append(Tr.t("Reçue en direct (sans relais)")).toString();
+        sb.append('\n').append(Tr.t("Reçue par ")).append(digiName(reps.get(0)));
+        for (int i = 1; i < reps.size(); i++) sb.append(" → ").append(digiName(reps.get(i)));
+        double total = 0;
+        double[] prev = null;
+        List<String> unknown = new ArrayList<>();
+        for (int i = 0; i < pts.size(); i++) {
+            double[] p = pts.get(i);
+            if (p == null) {
+                if (!UNKNOWN_DIGI.equals(reps.get(i - 1))) unknown.add(reps.get(i - 1));
+                continue;
+            }
+            if (prev != null) total += km(prev[0], prev[1], p[0], p[1]);
+            prev = p;
+        }
+        sb.append(" → ").append(Tr.t("moi")).append('\n').append(Tr.t("Parcours : ")).append(String.format(Locale.ROOT, "%.1f km", total));
+        if (!unknown.isEmpty()) sb.append(Tr.t(" (position inconnue : ")).append(String.join(", ", unknown)).append(')');
+        return sb.toString();
+    }
+
     static String fmtPos(double lat, double lon) {
         return String.format(Locale.ROOT, "%.5f, %.5f", lat, lon);
     }

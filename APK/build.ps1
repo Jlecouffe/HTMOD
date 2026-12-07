@@ -74,9 +74,9 @@ function Publish([string]$s) {
     $s = [regex]::Replace($s, '(?m)^    (static final class|static class|interface|final class|static abstract class|abstract static class) ', '    public $1 ')
     return $s
 }
-$core = "Afsk1200", "Aprs", "AprsMute", "Ax25", "Decoders", "FirmwareUpdate", "Pocsag", "PosteDetector", "Radio", "Sbc", "SbcEncoder", "Wav", "Sgp4", "SatTrack" |
+$core = "Afsk1200", "Aprs", "AprsMute", "Ax25", "Decoders", "FirmwareUpdate", "Meteo433", "Pocsag", "PosteDetector", "Radio", "Sbc", "SbcEncoder", "Wav", "Sgp4", "SatTrack" |
         ForEach-Object { "$w\src\com\htmod\$_.java" }
-$core += "Sarsat", "Sondes", "ReedSolomon" | ForEach-Object { "$Bsht\mod\src\com\htmod\$_.java" }
+$core += "Sarsat", "Sondes", "ReedSolomon" | ForEach-Object { "$w\src\com\htmod\$_.java" } # decodeurs SARSAT / sondes du depot
 foreach ($f in $core) {
     [IO.File]::WriteAllText("$out\gen\" + (Split-Path $f -Leaf), (Publish ([IO.File]::ReadAllText($f))), $utf8)
 }
@@ -139,20 +139,25 @@ $d8log = & "$bt\d8.bat" --release --min-api 26 --lib $aj --output "$out\dex" "$o
 if ($LASTEXITCODE -ne 0) { $d8log | ForEach-Object { "$_" } | Select-Object -Last 30 }
 if ($LASTEXITCODE -ne 0) { Fail "d8" }
 
-# 3 bis. Pont WhatsApp (bridge\wa, Go + whatsmeow) compile pour Android arm64 : programme lance par l'appli,
-#        livre comme bibliotheque native (lib/arm64-v8a/libwabridge.so, extraite et executable sur le telephone).
+# 3 bis. Pont WhatsApp (bridge\wa, Go + whatsmeow) : programme lance par l'appli, livre comme bibliotheque
+#        native (extraite et executable sur le telephone) pour les deux familles de processeurs ARM :
+#        lib/arm64-v8a (GOOS=android) et lib/armeabi-v7a (telephones 32 bits, frequents sous Android 11 :
+#        Go ne fait pas android/arm sans cgo, donc Linux ARM statique, qui tourne aussi sur Android).
+#        Sans la bibliotheque de son processeur, Android refuserait d'installer l'APK.
 $go = "$Bsht\tools\go\bin\go.exe"
-$wab = "$out\wabridge-arm64"
+$wabs = @(@{ Os = "android"; Arch = "arm64"; Arm = ""; File = "$out\wabridge-arm64"; Abi = "arm64-v8a" },
+          @{ Os = "linux"; Arch = "arm"; Arm = "7"; File = "$out\wabridge-arm"; Abi = "armeabi-v7a" })
 if (Test-Path $go) {
     $env:GOPATH = "$Bsht\tools\gopath"; $env:GOCACHE = "$Bsht\tools\gocache"; $env:CGO_ENABLED = "0"
-    $env:GOOS = "android"; $env:GOARCH = "arm64"
     Push-Location "$w\bridge\wa"
-    & $go build -trimpath -ldflags "-s -w" -o $wab .
-    $goExit = $LASTEXITCODE
+    foreach ($b in $wabs) {
+        $env:GOOS = $b.Os; $env:GOARCH = $b.Arch; $env:GOARM = $b.Arm
+        & $go build -trimpath -ldflags "-s -w" -o $b.File .
+        if ($LASTEXITCODE -ne 0) { Pop-Location; Fail ("go wabridge (" + $b.Abi + ")") }
+    }
     Pop-Location
-    Remove-Item Env:GOOS, Env:GOARCH
-    if ($goExit -ne 0) { Fail "go wabridge (android)" }
-} elseif (-not (Test-Path $wab)) {
+    Remove-Item Env:GOOS, Env:GOARCH, Env:GOARM -ErrorAction SilentlyContinue
+} elseif (-not (Test-Path $wabs[0].File)) {
     Write-Host "Go absent ($go) : pont WhatsApp non inclus" -ForegroundColor Yellow
 }
 
@@ -165,7 +170,9 @@ foreach ($d in Get-ChildItem "$out\dex" -Filter *.dex) {
 foreach ($n in "i18n.txt", "poste_rt660_1200.txt", "poste_rt660_2400.txt", "htmod_sats.json") {
     [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$w\res\com\htmod\$n", "com/htmod/$n") | Out-Null
 }
-if (Test-Path $wab) { [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $wab, "lib/arm64-v8a/libwabridge.so") | Out-Null }
+foreach ($b in $wabs) {
+    if (Test-Path $b.File) { [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $b.File, "lib/" + $b.Abi + "/libwabridge.so") | Out-Null }
+}
 $zip.Dispose()
 
 # 5. Alignement + signature (cle propre a l'appli, gardee dans android\keystore : les mises a jour l'exigent).

@@ -1,7 +1,7 @@
 /*
  * HTMOD Android : carte tactile (OpenStreetMap / OpenTopoMap, mode nuit) : glisser pour deplacer,
  * pincer ou double-appui pour zoomer, appui sur une epingle pour sa fiche. Epingles APRS / sondes /
- * SARSAT avec leur trace ; calque optionnel (satellites). Position et zoom memorises.
+ * SARSAT avec leur trace ; calque optionnel (satellites). Position et zoom memorises par carte ; fond NUIT / TOPO commun a toutes.
  */
 package com.htmod
 
@@ -21,10 +21,13 @@ import android.view.View
 import java.util.Locale
 
 class MapView(c: Context, private val key: String, private val store: MapStore) : View(c) {
-    var night = Prefs.getBoolean("$key.night", true)
-        set(v) { field = v; Prefs.putBoolean("$key.night", v); invalidate() }
-    var topo = Prefs.getBoolean("$key.topo", false)
-        set(v) { field = v; Prefs.putBoolean("$key.topo", v); if (v && zoom > 17) zoom = 17.0; invalidate() }
+    /** Fond NUIT / TOPO commun a toutes les cartes (choix de l'onglet CARTE, repris par la carte satellite). */
+    var night: Boolean
+        get() = Prefs.getBoolean("map.night", true)
+        set(v) { Prefs.putBoolean("map.night", v); invalidate() }
+    var topo: Boolean
+        get() = Prefs.getBoolean("map.topo", false)
+        set(v) { Prefs.putBoolean("map.topo", v); if (v && zoom > 17) zoom = 17.0; invalidate() }
     private var zoom = Prefs.get("$key.zoom", "6").toDoubleOrNull() ?: 6.0
     private var cx = lonToX(Prefs.get("$key.lon", "2.4").toDoubleOrNull() ?: 2.4)
     private var cy = latToY(Prefs.get("$key.lat", "46.6").toDoubleOrNull() ?: 46.6)
