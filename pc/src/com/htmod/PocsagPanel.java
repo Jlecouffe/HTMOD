@@ -434,6 +434,16 @@ final class PocsagPanel extends JPanel {
         JOptionPane.showMessageDialog(this, s, "POCSAG", JOptionPane.WARNING_MESSAGE);
     }
 
+    /** Message POCSAG reçu par une AUTRE radio du réseau (lu dans la base) : ajouté au tableau,
+     *  avec le nom de la radio source accolé au type. À appeler sur le fil graphique. */
+    void addNetwork(long time, String ric, String func, String baud, String type, String message, String radio) {
+        model.addRaw(new SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(new Date(time)),
+                ric == null ? "" : ric, func == null ? "" : func, baud == null ? "" : baud,
+                (type == null ? "" : type) + " · " + (radio == null ? Tr.t("réseau") : radio),
+                message == null ? "" : message.replace('\n', ' '));
+        countLbl.setText(model.getRowCount() + Tr.t(" message(s)"));
+    }
+
     /** Messages déjà affichés, du plus ancien au plus récent : {heure, ric, fonction, débit, type, message}
      *  (réécriture réseau « forcewrite »). */
     java.util.List<String[]> storedMessages() {
@@ -453,8 +463,12 @@ final class PocsagPanel extends JPanel {
         private final SimpleDateFormat tf = new SimpleDateFormat("HH:mm:ss", Locale.ROOT);
 
         void add(Pocsag.Message m, String type, String body) {
-            rows.add(0, new Object[]{tf.format(new Date()), String.valueOf(m.address), "F" + m.function, m.baud + " bd" + (m.afsk ? " AFSK" : ""),
-                    type + (m.badCodewords > 0 ? " ?" : ""), body.replace('\n', ' ')});
+            addRaw(tf.format(new Date()), String.valueOf(m.address), "F" + m.function, m.baud + " bd" + (m.afsk ? " AFSK" : ""),
+                    type + (m.badCodewords > 0 ? " ?" : ""), body.replace('\n', ' '));
+        }
+
+        void addRaw(String time, String ric, String func, String baud, String type, String body) {
+            rows.add(0, new Object[]{time, ric, func, baud, type, body});
             if (rows.size() > 2000) rows.remove(rows.size() - 1);
             fireTableDataChanged();
         }

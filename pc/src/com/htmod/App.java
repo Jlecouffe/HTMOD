@@ -229,6 +229,44 @@ public final class App implements Radio.Listener, Decoders.Listener {
         updateLink(false, Tr.t("HORS LIGNE"));
         updateMode();
         log("HTMod " + VERSION + Tr.t(" – résultats dans ") + outDir.getAbsolutePath());
+
+        // Version RÉSEAU : les décodages insérés par les AUTRES radios sont lus dans la base et
+        // injectés dans les catégories (CARTE pour l'APRS, onglet POCSAG, galerie SSTV).
+        net.startPolling(new Net.Receiver() {
+            @Override public void netAprs(String radio, long time, String call, String type, Double lat, Double lon,
+                                          String symbol, String info2, String tnc2) {
+                SwingUtilities.invokeLater(() -> {
+                    log(Tr.t("RÉSEAU APRS (") + radio + ") : " + call
+                            + (info2 == null || info2.isEmpty() ? "" : " – " + info2.replace('\n', ' ')));
+                    if (lat != null && lon != null) {
+                        char st = symbol != null && symbol.length() >= 1 ? symbol.charAt(0) : '/';
+                        char sc = symbol != null && symbol.length() >= 2 ? symbol.charAt(1) : '>';
+                        map.put("NET:" + call, MapPanel.KIND_APRS, call, info2 == null ? "" : info2,
+                                Tr.t("Reçu par ") + radio + (tnc2 == null ? "" : "\n" + tnc2), lat, lon, st, sc, time);
+                        refreshCounters();
+                    }
+                });
+            }
+            @Override public void netPocsag(String radio, long time, String ric, String func, String baud,
+                                            String type, String message) {
+                SwingUtilities.invokeLater(() -> {
+                    pocsag.addNetwork(time, ric, func, baud, type, message, radio);
+                    log(Tr.t("RÉSEAU POCSAG (") + radio + ") : RIC " + ric
+                            + (message == null || message.isEmpty() ? "" : " : " + message.replace('\n', ' ')));
+                });
+            }
+            @Override public void netSstv(String radio, long time, String mode, byte[] png, boolean complete) {
+                if (png == null) return;
+                try {
+                    java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(png));
+                    if (img == null) return;
+                    SwingUtilities.invokeLater(() -> {
+                        sstv.addNetwork(mode, img, radio, time);
+                        log(Tr.t("RÉSEAU SSTV (") + radio + ") : " + (mode == null ? "image" : mode));
+                    });
+                } catch (Exception ignore) { }
+            }
+        });
         if (!bridgeExe.isFile()) log(Tr.t("ATTENTION : btbridge.exe introuvable (") + bridgeExe.getAbsolutePath() + ")");
         refreshDevices(false);
         restoreAprs();

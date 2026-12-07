@@ -58,7 +58,7 @@ final class Net {
     void setBase(String s)  { prefs.put("netBase", s.trim()); drop(); }
     void setUser(String s)  { prefs.put("netUser", s.trim()); drop(); }
     void setPass(String s)  { prefs.put("netPass", s); drop(); }
-    void setTable(String s) { prefs.put("netTable", s.trim()); }
+    void setTable(String s) { prefs.put("netTable", s.trim()); resetCursor(); }
 
     boolean enabled() { return enabled; }
 
@@ -148,7 +148,7 @@ final class Net {
 
     // ------------------------------------------------------------------ Connexion
 
-    private void drop() { closeQuiet(); }
+    private void drop() { closeQuiet(); resetCursor(); }
 
     private void closeQuiet() {
         Connection c = conn;
@@ -235,7 +235,8 @@ final class Net {
                     Double lat, Double lon, String symbol, String info, String tnc2) {
         submit(c -> {
             PreparedStatement ps = c.prepareStatement("INSERT INTO `" + table()
-                    + "_aprs`(recu,radio,indicatif,destinataire,type,lat,lon,symbole,info,tnc2) VALUES(?,?,?,?,?,?,?,?,?,?)");
+                    + "_aprs`(recu,radio,indicatif,destinataire,type,lat,lon,symbole,info,tnc2) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    java.sql.Statement.RETURN_GENERATED_KEYS);
             ps.setTimestamp(1, new Timestamp(time));
             ps.setString(2, cut(radio, 40));
             ps.setString(3, cut(callsign, 16));
@@ -247,6 +248,7 @@ final class Net {
             setStr(ps, 9, info);
             setStr(ps, 10, tnc2);
             ps.executeUpdate();
+            remember("a", ps);
             ps.close();
         });
     }
@@ -254,7 +256,8 @@ final class Net {
     void insertPocsag(String radio, long time, String ric, String func, String baud, String type, String message) {
         submit(c -> {
             PreparedStatement ps = c.prepareStatement("INSERT INTO `" + table()
-                    + "_pocsag`(recu,radio,ric,fonction,debit,type,message) VALUES(?,?,?,?,?,?,?)");
+                    + "_pocsag`(recu,radio,ric,fonction,debit,type,message) VALUES(?,?,?,?,?,?,?)",
+                    java.sql.Statement.RETURN_GENERATED_KEYS);
             ps.setTimestamp(1, new Timestamp(time));
             ps.setString(2, cut(radio, 40));
             setStr(ps, 3, cut(ric, 16));
@@ -263,6 +266,7 @@ final class Net {
             setStr(ps, 6, cut(type, 16));
             setStr(ps, 7, message);
             ps.executeUpdate();
+            remember("p", ps);
             ps.close();
         });
     }
@@ -270,7 +274,8 @@ final class Net {
     void insertSstv(String radio, long time, String mode, String station, byte[] png, int w, int h, boolean complete) {
         submit(c -> {
             PreparedStatement ps = c.prepareStatement("INSERT INTO `" + table()
-                    + "_sstv`(recu,radio,mode,station,largeur,hauteur,complete,format,image) VALUES(?,?,?,?,?,?,?,?,?)");
+                    + "_sstv`(recu,radio,mode,station,largeur,hauteur,complete,format,image) VALUES(?,?,?,?,?,?,?,?,?)",
+                    java.sql.Statement.RETURN_GENERATED_KEYS);
             ps.setTimestamp(1, new Timestamp(time));
             ps.setString(2, cut(radio, 40));
             setStr(ps, 3, cut(mode, 24));
@@ -281,8 +286,99 @@ final class Net {
             ps.setString(8, "PNG");
             if (png != null) ps.setBytes(9, png); else ps.setNull(9, Types.LONGVARBINARY);
             ps.executeUpdate();
+            remember("s", ps);
             ps.close();
         });
+    }
+
+    // ------------------------------------------------------------------ Réceptions des AUTRES radios (sondage)
+
+    /** Réceptions des autres radios du réseau, lues dans la base, à montrer dans les onglets.
+     *  Appelées sur le fil réseau : passer par SwingUtilities.invokeLater pour l'interface. */
+    interface Receiver {
+        void netAprs(String radio, long time, String call, String type, Double lat, Double lon,
+                     String symbol, String info, String tnc2);
+        void netPocsag(String radio, long time, String ric, String func, String baud, String type, String message);
+        void netSstv(String radio, long time, String mode, byte[] png, boolean complete);
+    }
+
+    /** ids insérés par CE poste (« a:12 », « p:3 », « s:7 ») : jamais réinjectés dans les onglets. */
+    private final java.util.LinkedHashSet<String> mine = new java.util.LinkedHashSet<>();
+
+    private void remember(String kind, PreparedStatement ps) {
+        try (java.sql.ResultSet rs = ps.getGeneratedKeys()) {
+            if (rs.next()) synchronized (mine) {
+                mine.add(kind + ":" + rs.getLong(1));
+                if (mine.size() > 4000) { java.util.Iterator<String> it = mine.iterator(); it.next(); it.remove(); }
+            }
+        } catch (SQLException ignore) { }
+    }
+
+    private boolean isMine(String kind, long id) {
+        synchronized (mine) { return mine.contains(kind + ":" + id); }
+    }
+
+    private Receiver receiver;
+    private final long[] lastSeen = {-1, -1, -1};        // dernier id vu : aprs, pocsag, sstv (-1 = pas encore initialisé)
+
+    /** Démarre le sondage de la base (toutes les 10 s, sur le fil réseau) : les lignes insérées par les
+     *  autres radios APRÈS le démarrage sont transmises au Receiver. L'historique n'est pas rejoué. */
+    void startPolling(Receiver r) {
+        receiver = r;
+        exec.scheduleWithFixedDelay(this::poll, 5, 10, TimeUnit.SECONDS);
+    }
+
+    /** Oublie la position de lecture (serveur ou table changés). */
+    private void resetCursor() { lastSeen[0] = lastSeen[1] = lastSeen[2] = -1; }
+
+    private void poll() {
+        if (!enabled || receiver == null) return;
+        try {
+            Connection c = conn();
+            pollTable(c, 0, "_aprs", "id,recu,radio,indicatif,type,lat,lon,symbole,info,tnc2");
+            pollTable(c, 1, "_pocsag", "id,recu,radio,ric,fonction,debit,type,message");
+            pollTable(c, 2, "_sstv", "id,recu,radio,mode,complete,image");
+        } catch (Exception e) {
+            // serveur injoignable : fail()/backoff gèrent déjà la reconnexion, on retentera au tour suivant
+        }
+    }
+
+    private void pollTable(Connection c, int k, String suffix, String cols) throws SQLException {
+        String t = table();
+        if (lastSeen[k] < 0) {                           // premier tour : on part de la fin, sans rejouer l'historique
+            try (java.sql.Statement st = c.createStatement();
+                 java.sql.ResultSet rs = st.executeQuery("SELECT COALESCE(MAX(id),0) FROM `" + t + suffix + "`")) {
+                rs.next();
+                lastSeen[k] = rs.getLong(1);
+            }
+            return;
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT " + cols + " FROM `" + t + suffix
+                + "` WHERE id>? ORDER BY id LIMIT 200")) {
+            ps.setLong(1, lastSeen[k]);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    long id = rs.getLong(1);
+                    lastSeen[k] = id;
+                    if (isMine(k == 0 ? "a" : k == 1 ? "p" : "s", id)) continue;
+                    Timestamp ts = rs.getTimestamp(2);
+                    long time = ts == null ? System.currentTimeMillis() : ts.getTime();
+                    String radio = rs.getString(3);
+                    if (k == 0) {
+                        Object lat = rs.getObject(6), lon = rs.getObject(7);
+                        receiver.netAprs(radio, time, rs.getString(4), rs.getString(5),
+                                lat == null ? null : ((Number) lat).doubleValue(),
+                                lon == null ? null : ((Number) lon).doubleValue(),
+                                rs.getString(8), rs.getString(9), rs.getString(10));
+                    } else if (k == 1) {
+                        receiver.netPocsag(radio, time, rs.getString(4), rs.getString(5),
+                                rs.getString(6), rs.getString(7), rs.getString(8));
+                    } else {
+                        receiver.netSstv(radio, time, rs.getString(4), rs.getBytes(6), rs.getInt(5) != 0);
+                    }
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ Lecture (vue « Réceptions du réseau »)

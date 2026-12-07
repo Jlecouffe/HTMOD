@@ -309,6 +309,23 @@ final class SstvPanel extends JPanel {
         if (d == null) return;
     }
 
+    /** Image SSTV reçue par une AUTRE radio du réseau (lue dans la base) : enregistrée sur le disque,
+     *  ajoutée à la galerie et montrée dans la visionneuse. À appeler sur le fil graphique. */
+    void addNetwork(String mode, BufferedImage img, String radio, long time) {
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date(time));
+        String who = radio == null ? "reseau" : radio.replaceAll("[^0-9A-Za-z_-]", "");
+        File f = new File(dir, stamp + "_" + (mode == null ? "SSTV" : mode.replace(" ", "")) + "_" + who + "_reseau.png");
+        try {
+            dir.mkdirs();
+            if (!f.exists()) ImageIO.write(img, "png", f);
+        } catch (Exception e) {
+            host.log(Tr.t("SSTV réseau : enregistrement impossible : ") + e.getMessage());
+        }
+        rxView.set(img);
+        addThumb(f, img, true);
+        refreshStatus();
+    }
+
     /** Derniere ligne non noire (une image interrompue garde le fond noir en bas). */
     private static int lastRows(BufferedImage img) {
         int w = img.getWidth();
