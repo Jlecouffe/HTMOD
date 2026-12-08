@@ -1,0 +1,90 @@
+# Construit la version Ubuntu de HTMod (jpackage sur un runner Ubuntu) et joint le resultat
+# a une Release existante : HTModRes_<version>_amd64.deb (installateur) et HTModRes-linux.tar.gz
+# (archive autonome, runtime Java inclus).
+#
+# Sous Linux il n'y a pas de pont Bluetooth (btbridge.exe est Windows) : la liaison directe au
+# poste est indisponible, mais le decodage par la carte son, l'APRS, la carte, la collecte RESEAU
+# (MySQL), le serveur web et les satellites fonctionnent. Le pont WhatsApp (Go) est compile pour Linux.
+#
+# Lancement : onglet Actions > "Version Ubuntu" > Run workflow (tag = la release ou joindre, ex. 5.5),
+# ou : gh workflow run linux.yml -f tag=5.5
+
+name: Version Ubuntu
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag de la Release ou joindre les fichiers (ex. 5.5)"
+        required: true
+        default: "5.5"
+
+permissions:
+  contents: write
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pc/bridge/wa/go.mod
+
+      - name: Version (App.VERSION)
+        id: v
+        run: |
+          VERSION=$(grep -oP 'static final String VERSION = "\K[0-9.]+' pc/src/com/htmod/App.java)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "HTMod $VERSION pour le tag ${{ inputs.tag }}"
+
+      - name: Pont WhatsApp (wabridge, Go)
+        working-directory: pc/bridge/wa
+        env:
+          CGO_ENABLED: "0"
+        run: go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/stage/wabridge" .
+
+      - name: Compilation Java + jar
+        run: |
+          mkdir -p out/classes "$RUNNER_TEMP/stage"
+          javac -encoding UTF-8 --release 17 -Xlint:-options -d out/classes pc/src/com/htmod/*.java
+          DRIVER=$(ls pc/lib/mariadb-java-client-*.jar | head -n 1)
+          cp "$DRIVER" "$RUNNER_TEMP/stage/$(basename "$DRIVER")"
+          printf 'Class-Path: %s\n' "$(basename "$DRIVER")" > out/manifest.txt
+          jar --create --file "$RUNNER_TEMP/stage/htmod.jar" --main-class com.htmod.App \
+              --manifest out/manifest.txt -C out/classes . -C pc/res .
+
+      - name: Paquets (jpackage)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y fakeroot
+          MODULES=java.desktop,java.prefs,java.net.http,jdk.crypto.ec,jdk.charsets,java.naming,jdk.localedata,jdk.httpserver,java.sql,java.security.sasl,java.management
+          # Archive autonome (runtime Java inclus)
+          jpackage --type app-image --name HTModRes --app-version "${{ steps.v.outputs.version }}" --vendor HTMod \
+              --input "$RUNNER_TEMP/stage" --main-jar htmod.jar --main-class com.htmod.App \
+              --add-modules "$MODULES" --dest dist
+          tar -czf HTModRes-linux.tar.gz -C dist HTModRes
+          # Installateur Ubuntu / Debian (.deb), avec entree de menu
+          jpackage --type deb --name HTModRes --app-version "${{ steps.v.outputs.version }}" --vendor HTMod \
+              --input "$RUNNER_TEMP/stage" --main-jar htmod.jar --main-class com.htmod.App \
+              --add-modules "$MODULES" --linux-shortcut --linux-menu-group "HamRadio" --dest .
+          ls -l HTModRes-linux.tar.gz htmodres_*.deb
+          mv htmodres_*.deb "HTModRes_${{ steps.v.outputs.version }}_amd64.deb"
+
+      - name: Empreintes SHA-256
+        run: |
+          sha256sum "HTModRes_${{ steps.v.outputs.version }}_amd64.deb" HTModRes-linux.tar.gz > HTModRes-linux.sha256
+          cat HTModRes-linux.sha256
+
+      - name: Joindre a la Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.tag }}" \
+              "HTModRes_${{ steps.v.outputs.version }}_amd64.deb" \
+              HTModRes-linux.tar.gz HTModRes-linux.sha256 --clobber
