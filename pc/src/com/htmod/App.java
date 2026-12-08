@@ -191,6 +191,9 @@ public final class App implements Radio.Listener, Decoders.Listener {
 
     /** btbridge.exe est livre a cote de l'application (dossier app\ de jpackage, ou dossier courant). */
     private static File findExe(String name) {
+        // Linux : les ponts s'appellent btbridge / wabridge, sans extension.
+        if (name.endsWith(".exe") && !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win"))
+            name = name.substring(0, name.length() - 4);
         List<File> candidates = new ArrayList<>();
         try {
             File jar = new File(App.class.getProtectionDomain().getCodeSource().getLocation().toURI());

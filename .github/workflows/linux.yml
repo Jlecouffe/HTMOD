@@ -2,9 +2,9 @@
 # a une Release existante : HTModRes_<version>_amd64.deb (installateur) et HTModRes-linux.tar.gz
 # (archive autonome, runtime Java inclus).
 #
-# Sous Linux il n'y a pas de pont Bluetooth (btbridge.exe est Windows) : la liaison directe au
-# poste est indisponible, mais le decodage par la carte son, l'APRS, la carte, la collecte RESEAU
-# (MySQL), le serveur web et les satellites fonctionnent. Le pont WhatsApp (Go) est compile pour Linux.
+# Les deux ponts sont compiles pour Linux : btbridge (Go, BlueZ par D-Bus + sockets RFCOMM du noyau,
+# meme protocole que la version Windows C#) pour la liaison Bluetooth au poste, et wabridge (Go,
+# whatsmeow) pour l'envoi WhatsApp.
 #
 # Lancement : onglet Actions > "Version Ubuntu" > Run workflow (tag = la release ou joindre, ex. 5.5),
 # ou : gh workflow run linux.yml -f tag=5.5
@@ -49,6 +49,12 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/stage/wabridge" .
+
+      - name: Pont Bluetooth (btbridge, Go + BlueZ)
+        working-directory: pc/bridge/bt
+        env:
+          CGO_ENABLED: "0"
+        run: go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/stage/btbridge" .
 
       - name: Compilation Java + jar
         run: |
